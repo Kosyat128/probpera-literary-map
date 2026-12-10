@@ -494,16 +494,16 @@ describe('Private native daily preparation and bounded public source adapter',()
     const binding={run:vi.fn(async()=>({response:'{"status":"held"}'}))},ai=createPreparationBindingAi(binding);
     expect(await ai.request({phase:'review',messages:[]})).toEqual({status:'held'});expect(binding.run.mock.calls[0][0]).toMatch(/^@cf\//);
     expect(binding.run.mock.calls[0][2].signal).toBeInstanceOf(AbortSignal);
-    for(const [result,reason] of [
-      [{errors:[{code:4006}]},'ai_quota_exceeded'],
-      [{status:402},'ai_quota_exceeded'],
-      [{status:429,errors:[{code:3040},{code:3036}]},'ai_quota_exceeded'],
+    for(const [result,reason,providerCode] of [
+      [{errors:[{code:4006}]},'ai_quota_exceeded',4006],
+      [{status:402},'ai_quota_exceeded',402],
+      [{status:429,errors:[{code:3040},{code:3036}]},'ai_quota_exceeded',3036],
       [{status:429,errors:[{code:[3040]}]},'ai_http_429'],
       [{status:429,errors:[{code:429}]},'ai_http_429'],
     ]){
       const provider={run:vi.fn(async()=>result)},limited=createPreparationBindingAi(provider);
       const error=await limited.request({phase:'draft',messages:[]}).catch(error=>error);
-      expect(error.message).toBe(reason);expect(error).not.toHaveProperty('providerCode');
+      expect(error.message).toBe(reason);expect(error.providerCode).toBe(providerCode);
       await expect(limited.request({phase:'draft',messages:[]})).rejects.toThrow(reason);expect(provider.run).toHaveBeenCalledTimes(1);
     }
   });

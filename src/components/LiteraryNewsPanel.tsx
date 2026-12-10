@@ -6,7 +6,8 @@ import { useInterfaceLanguage, type InterfaceLanguage } from "../i18n/InterfaceL
 import { readNewsFeedResponse } from "../news/transport";
 import { NEWS_CATEGORIES, NEWS_REGIONS, type NewsFeed, type NewsItem, type NewsRegion } from "../news/types";
 import { applyPendingNews, initialNewsUpdatesState, receiveNewsFeed } from "../news/updates";
-import { beginNewsWithdrawalUpdate, readKnownNewsWithdrawals, saveKnownNewsWithdrawals } from "../news/withdrawals";
+import { applyKnownNewsWithdrawals, beginNewsWithdrawalUpdate, readKnownNewsWithdrawals, saveKnownNewsWithdrawals,
+  newsWithdrawalStorageRows, NEWS_WITHDRAWAL_STORAGE_KEY, NEWS_WITHDRAWAL_JOURNAL_PREFIX, NEWS_WITHDRAWAL_FAILURE_KEY } from "../news/withdrawals";
 import { calendarDay, eventDateHint, formatNewsDate, getVisitorTimeZone, timeZoneLabel } from "../news/dates";
 import { browseNewsItems, newsAnnouncementIsCurrent, newsSourceOrigin, paginateNewsItems, newsPageNumbers, newsPageForAnchor, type NewsSort } from "../news/browse";
 import BrandExternalLinkIcon from "./BrandExternalLinkIcon";
@@ -457,6 +458,32 @@ export default function LiteraryNewsPanel({ endpoint = "https://news.probpera.ru
   }, [endpoint, archive]);
 
   useEffect(() => {
+    function onStorage(event: StorageEvent) {
+      if (event.key !== null && event.key !== NEWS_WITHDRAWAL_STORAGE_KEY && event.key !== NEWS_WITHDRAWAL_FAILURE_KEY
+        && !event.key.startsWith(NEWS_WITHDRAWAL_JOURNAL_PREFIX)) return;
+      try {
+        if (event.storageArea && event.storageArea !== window.localStorage) return;
+        if (event.key === null || event.key === NEWS_WITHDRAWAL_FAILURE_KEY
+          || event.key.startsWith(NEWS_WITHDRAWAL_JOURNAL_PREFIX) && event.newValue === null)
+          throw new Error("Withdrawal history was lost");
+        const rows = newsWithdrawalStorageRows(event.key, event.newValue);
+        if (rows === null) return;
+        const known = applyKnownNewsWithdrawals(initialNewsUpdatesState(withdrawalHistory.current.rows), rows).knownWithdrawals;
+        withdrawalHistory.current = { ...withdrawalHistory.current, rows: known };
+        const removed = new Set(known.map(row => row.id));
+        setOpenStoryIds(current => current.filter(id => !removed.has(id)));
+        setUpdates(current => applyKnownNewsWithdrawals(current, known));
+      } catch {
+        withdrawalHistory.current = { ...withdrawalHistory.current, reliable: false, complete: false };
+        setUpdates(current => initialNewsUpdatesState(current.knownWithdrawals));
+        setFailed(true);
+      }
+    }
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
+  useEffect(() => {
     let disposed = false;
     let inFlight = false;
     let controller: AbortController | null = null;
@@ -486,7 +513,7 @@ export default function LiteraryNewsPanel({ endpoint = "https://news.probpera.ru
         const nextFeed = await readNewsFeedResponse(response, { archive });
         if (!disposed) {
           withdrawalHistory.current = saveKnownNewsWithdrawals(nextFeed.withdrawals ?? [], withdrawalHistory.current);
-          setUpdates((current) => receiveNewsFeed(current, nextFeed));
+          setUpdates((current) => applyKnownNewsWithdrawals(receiveNewsFeed(current, nextFeed), withdrawalHistory.current.rows));
           setOpenStoryIds((current) => current.filter((id) => nextFeed.items.some((item) => item.id === id)));
           setFailed(false);
           setNow(Date.now());
@@ -497,14 +524,14 @@ export default function LiteraryNewsPanel({ endpoint = "https://news.probpera.ru
           // A stale release artifact is safe only with complete retained withdrawal history.
           // It keeps its capture time and can never be a social publication proof.
           try {
-            // A failed request introduced no accepted new facts; checkpoint the retained history.
-            withdrawalHistory.current = saveKnownNewsWithdrawals([], withdrawalHistory.current);
-            if (!withdrawalHistory.current.reliable) throw new Error("Withdrawal history is incomplete");
             const fallback = await readNewsFeedResponse(await fetch(`${import.meta.env.BASE_URL}literary-news-snapshot.json`, {
               cache: "no-store", signal: AbortSignal.timeout(8000), headers: { Accept: "application/json" },
             }));
             if (!disposed) {
               withdrawalHistory.current = saveKnownNewsWithdrawals(fallback.withdrawals ?? [], withdrawalHistory.current);
+              // Even an older fallback can contain a newly learned explicit
+              // withdrawal. Apply only those facts to an existing live view.
+              setUpdates(current => applyKnownNewsWithdrawals(current, withdrawalHistory.current.rows));
               if (!withdrawalHistory.current.reliable) throw new Error("Withdrawal history is incomplete");
               setUpdates((current) => current.feed ? current : receiveNewsFeed(current,
                 { ...fallback, fallbackCapturedAt: fallback.generatedAt }));

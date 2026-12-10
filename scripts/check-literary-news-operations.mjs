@@ -40,6 +40,7 @@ const READ_FAILURES = ['operations_public_feed_read_failed', 'operations_profile
   'operations_day_history_read_failed', 'operations_preparation_attempt_read_failed',
   'operations_pacing_read_failed', 'operations_reserved_post_read_failed', 'operations_supply_read_failed'];
 const HELD_REASONS = new Set(['daily_article_evidence_unavailable', 'daily_draft_ungrounded', 'daily_duplicate_topic',
+  'daily_editorial_ukraine_topic', 'daily_editorial_politics_topic',
   'daily_existing_or_withdrawn', 'daily_independent_review_rejected', 'daily_model_held', 'daily_publication_date_conflict',
   'daily_publication_date_future', 'daily_publication_date_invalid', 'daily_publication_date_stale',
   'daily_publication_date_unknown', 'daily_source_not_approved', 'daily_review_cache_corrupt', 'daily_record_invalid',
@@ -540,6 +541,8 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
         ? safeDraftProtocol(preparationReport.draftProtocolVersion) : null,
       draftDiagnostics: preparationEnabled ? draftDiagnostics(preparationReport?.held) : null,
       deterministicDraftDiagnostics: draftDiagnostics(deterministicHeld),
+      providerCode: preparationEnabled && [3036, 4006, 402, 3040].includes(activeProviderStop?.providerCode)
+        ? activeProviderStop.providerCode : null,
       providerStop: preparationEnabled ? activeProviderStop?.reason || (quotaCooldown ? 'ai_quota_exceeded' : budgetDeferred ? null
         : preparationReport?.stoppedReason ? safeCode(preparationReport.stoppedReason) : null)
         : preparationBlockReason === 'ai_quota_exceeded' ? 'ai_quota_exceeded' : null,

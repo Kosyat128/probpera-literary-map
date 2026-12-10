@@ -7,6 +7,11 @@ const checkedHttpStatus=value=>{
   const status=Number(value);
   return Number.isInteger(status)&&status>=100&&status<=599?status:null;
 };
+// Workerd's AI binding may omit structured fields and format message as
+// `${internalCode}: ${description}`. Only that leading token is a code;
+// arbitrary digits in provider descriptions or request IDs are not evidence.
+const messageProviderCode=message=>typeof message==='string'
+  ? normalizeDailyNewsAiProviderCode(/^(3036|4006|3040):(?:[ \t]|$)/.exec(message)?.[1]) : null;
 
 // Shared production adapter; keep native cancellation and both model protocols intact.
 export function createPreparationBindingAi(binding,{deadline=Infinity,now=()=>Date.now(),timeoutMs=45000}={}){
@@ -28,12 +33,15 @@ export function createPreparationBindingAi(binding,{deadline=Infinity,now=()=>Da
       if(codes.includes(429)||status===429)throw Object.assign(Error('ai_http_429'),{httpStatus:429});
       return parseDailyNewsModelResult(result);
     }catch(error){
-      const code=normalizeDailyNewsAiProviderCode(error?.code)??normalizeDailyNewsAiProviderCode(error?.cause?.code);
+      const code=normalizeDailyNewsAiProviderCode(error?.code)??normalizeDailyNewsAiProviderCode(error?.cause?.code)
+        ??messageProviderCode(error?.message);
       const http=checkedHttpStatus(error?.status||error?.statusCode||error?.httpStatus);
-      const quota=[4006,3036,402].includes(code)||http===402||/(?:^|\D)(?:4006|3036)(?:\D|$)/.test(error?.message||'');
+      const quotaCode=[4006,3036,402].includes(code)?code:http===402?402:null;
+      const quota=quotaCode!==null;
       const temporaryCapacity=!quota&&code===DAILY_NEWS_AI_CAPACITY_CODE&&(http===429||http===null);
       stopped=Object.assign(Error(quota?'ai_quota_exceeded':http===429||temporaryCapacity?'ai_http_429':safeError(error)),
-        {httpStatus:temporaryCapacity?429:http,...(temporaryCapacity?{providerCode:DAILY_NEWS_AI_CAPACITY_CODE}:{})});
+        {httpStatus:temporaryCapacity?429:http,...(quota?{providerCode:quotaCode}:
+          temporaryCapacity?{providerCode:DAILY_NEWS_AI_CAPACITY_CODE}:{})});
       throw stopped;
     }finally{clearTimeout(timer);}
   }};

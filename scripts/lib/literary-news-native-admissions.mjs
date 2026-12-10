@@ -5,6 +5,7 @@ import { dailyNewsDay, dailyPublicationEpoch } from './literary-news-daily-profi
 import { newsAnnouncementEligible } from './literary-news-reviewed.mjs';
 import { newsSemanticRevision } from './literary-news-social.mjs';
 import { fetchNewsFeedWithTransientRetry } from './literary-news-feed-request.mjs';
+import { newsEditorialExclusion } from './literary-news-editorial-scope.mjs';
 
 export const NATIVE_NEWS_ADMISSION_FEED_URL = 'https://news.probpera.ru/api/literary-news/feed?contract=2&timeZone=Europe%2FMoscow';
 export const NATIVE_NEWS_ADMISSION_MAX_ITEMS = 24;
@@ -56,10 +57,11 @@ export async function fetchNativeNewsAdmissionFeed({ fetchImpl = fetch, waitImpl
 /** Stable explicit-publication ordering. Calendar, unknown dates and expired announcements never establish creates. */
 export function selectNativeNewsAdmissionIds(feed, current = new Date()) {
   const today = dailyNewsDay(current);
+  const withdrawn = new Set((feed.withdrawals || []).map(row => row.id));
   return feed.items.map((item, index) => ({ item, index, published: dailyPublicationEpoch(item.publishedAt) }))
     .filter(({ item, published }) => ['news', 'announcement'].includes(item.kind) && Number.isFinite(published)
       && published <= current.getTime() && current.getTime() - published <= 7 * 86400000
-      && newsAnnouncementEligible(item, today, 'Europe/Moscow'))
+      && !withdrawn.has(item.id) && !newsEditorialExclusion(item) && newsAnnouncementEligible(item, today, 'Europe/Moscow'))
     .sort((left, right) => right.published - left.published || left.index - right.index)
     .slice(0, NATIVE_NEWS_ADMISSION_MAX_ITEMS).map(({ item }) => item.id);
 }
@@ -70,9 +72,13 @@ export async function currentNativeNewsDueRows(rows, feed) {
   const selected = [], revisions = new Map();
   for (const row of rows) {
     const job = row.state;
-    if (job.remoteId) { selected.push(row); continue; }
     const current = byId.get(job.newsId);
-    if (!current || withdrawn.has(job.newsId)) continue;
+    if (withdrawn.has(job.newsId) || (current && newsEditorialExclusion(current))) {
+      if (job.remoteId && job.withdrawal && withdrawn.has(job.newsId)) selected.push(row);
+      continue;
+    }
+    if (job.remoteId) { selected.push(row); continue; }
+    if (!current) continue;
     if (!revisions.has(job.newsId)) revisions.set(job.newsId, await newsSemanticRevision(current));
     if (job.prepared?.textRevision === revisions.get(job.newsId)) selected.push(row);
   }

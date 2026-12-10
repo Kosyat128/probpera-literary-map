@@ -9,6 +9,7 @@ import { publicNewsItem, validNewsWithdrawals, verifyPublishedNewsSnapshot } fro
 import { validateNobelPublishedItem } from "./lib/literary-news-nobel-profile.mjs";
 import { DAILY_NEWS_PROFILE_KEY, dailyPublishedRecords } from "./lib/literary-news-daily-profile.mjs";
 import { createDailyNewsStorageClient } from "./lib/literary-news-daily-automation.mjs";
+import { newsEditorialExclusion } from "./lib/literary-news-editorial-scope.mjs";
 
 const endpoint = "https://news.probpera.ru/api/literary-news/feed";
 const zones = ["UTC", "Pacific/Kiritimati", "America/Los_Angeles"];
@@ -32,6 +33,7 @@ export async function verifyLiteraryNewsFeed(feed, { timeZone, contractVersion =
   assert.ok(Array.isArray(feed.sources) && feed.sources.length >= 20 && feed.sources.length <= sourceLimit, "News source capacity is invalid");
   const captured = new Date(feed.generatedAt);
   assert.equal(selectReviewed(feed.items, captured, timeZone).length, feed.items.length, "Every public item must pass current reviewed eligibility");
+  assert.ok(feed.items.every(item => !newsEditorialExclusion(item)), "Every public item must pass editorial scope");
   const activeWithdrawals = validNewsWithdrawals(withdrawals).filter(row=>Date.parse(row.withdrawnAt) <= captured.getTime());
   if (contractVersion === 2) {
     await verifyPublishedNewsSnapshot(feed);
@@ -62,7 +64,8 @@ export async function verifyLiteraryNewsFeed(feed, { timeZone, contractVersion =
       return extra;
     });
     const removed = new Set(activeWithdrawals.map(row=>row.id));
-    const expected = selectReviewed([...records,...dailyRecords,...approvedExtras].filter(item=>!removed.has(item.id)),captured,timeZone)
+    const expected = selectReviewed([...records,...dailyRecords,...approvedExtras]
+      .filter(item=>!removed.has(item.id) && !newsEditorialExclusion(item)),captured,timeZone)
       .map(publicNewsItem).slice(0,itemLimit);
     assert.deepEqual(feed.items,expected,"The API must serve the complete reviewed selection and only validated profile extras");
   }
