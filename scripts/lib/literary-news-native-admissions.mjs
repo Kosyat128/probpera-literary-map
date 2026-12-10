@@ -9,6 +9,7 @@ import { newsEditorialExclusion } from './literary-news-editorial-scope.mjs';
 
 export const NATIVE_NEWS_ADMISSION_FEED_URL = 'https://news.probpera.ru/api/literary-news/feed?contract=2&timeZone=Europe%2FMoscow';
 export const NATIVE_NEWS_ADMISSION_MAX_ITEMS = 24;
+export const NATIVE_NEWS_RESERVE_MAX_ITEMS = 8;
 const fail = code => { throw Error(code); };
 const transientTransportCodes = new Set(['ECONNRESET', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT',
   'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']);
@@ -54,16 +55,35 @@ export async function fetchNativeNewsAdmissionFeed({ fetchImpl = fetch, waitImpl
   return feed;
 }
 
-/** Stable explicit-publication ordering. Calendar, unknown dates and expired announcements never establish creates. */
-export function selectNativeNewsAdmissionIds(feed, current = new Date()) {
+function eligibleNativeNewsAdmissionRows(feed, current) {
   const today = dailyNewsDay(current);
   const withdrawn = new Set((feed.withdrawals || []).map(row => row.id));
   return feed.items.map((item, index) => ({ item, index, published: dailyPublicationEpoch(item.publishedAt) }))
     .filter(({ item, published }) => ['news', 'announcement'].includes(item.kind) && Number.isFinite(published)
       && published <= current.getTime() && current.getTime() - published <= 7 * 86400000
       && !withdrawn.has(item.id) && !newsEditorialExclusion(item) && newsAnnouncementEligible(item, today, 'Europe/Moscow'))
-    .sort((left, right) => right.published - left.published || left.index - right.index)
-    .slice(0, NATIVE_NEWS_ADMISSION_MAX_ITEMS).map(({ item }) => item.id);
+    .sort((left, right) => right.published - left.published || left.index - right.index);
+}
+
+/** Stable explicit-publication ordering. Calendar, unknown dates and expired announcements never establish creates. */
+export function selectNativeNewsAdmissionIds(feed, current = new Date()) {
+  return selectNativeNewsAdmissionLanes(feed, current).primary;
+}
+
+/** A separate finite tail uses the same current public proof and freshness
+ * rules. Older eligible records get a chance before their source dates expire;
+ * the original feed order resolves ties without inventing relevance scores. */
+export function selectNativeNewsReserveIds(feed, current = new Date()) {
+  return selectNativeNewsAdmissionLanes(feed, current).reserve;
+}
+
+/** Capture and operations can share one eligibility pass over the full proof. */
+export function selectNativeNewsAdmissionLanes(feed, current = new Date()) {
+  const eligible = eligibleNativeNewsAdmissionRows(feed, current);
+  return { primary: eligible.slice(0, NATIVE_NEWS_ADMISSION_MAX_ITEMS).map(({ item }) => item.id),
+    reserve: eligible.slice(NATIVE_NEWS_ADMISSION_MAX_ITEMS)
+      .sort((left, right) => left.published - right.published || left.index - right.index)
+      .slice(0, NATIVE_NEWS_RESERVE_MAX_ITEMS).map(({ item }) => item.id) };
 }
 
 /** A current full feed authorizes creates, while remote corrections retain their existing durable identities. */
