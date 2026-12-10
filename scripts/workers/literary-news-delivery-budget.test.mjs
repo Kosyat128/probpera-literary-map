@@ -201,6 +201,12 @@ describe('native capture and dispatch under the real SDK external-request budget
       expect(report.externalRequests).toBeLessThanOrEqual(22);
     }
     expect([...f.rows.keys()].filter(key=>key.startsWith('admission:'))).toHaveLength(24);
+    for(const expected of [4,2]){
+      const report=await capture();
+      expect(report).toMatchObject({status:'admissions_captured',capturedCandidates:expected,newAdmissions:expected});
+      expect(report.externalRequests).toBeLessThanOrEqual(22);
+    }
+    expect([...f.rows.keys()].filter(key=>key.startsWith('admission:'))).toHaveLength(30);
     expect(await capture()).toMatchObject({status:'capture_not_due',capturedCandidates:0,newAdmissions:0});
     const record=item('fresh-after-preparation');
     const fresh=await buildPublishedNewsFeed({records:[record,...f.feed.items],withdrawals:[],state:pendingNewsSourceState(),current,release});

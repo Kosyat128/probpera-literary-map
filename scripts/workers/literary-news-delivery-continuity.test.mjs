@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from 'vitest';
-import {captureChangedNativeNews,planNewsCapture,completedNewsCaptureProgress,NEWS_CAPTURE_PROGRESS_KEY} from '../lib/literary-news-capture-progress.mjs';
+import {captureChangedNativeNews,checkedNewsCaptureProgress,planNewsCapture,completedNewsCaptureProgress,NEWS_CAPTURE_PROGRESS_KEY} from '../lib/literary-news-capture-progress.mjs';
 import {scheduleNativeNewsDelivery,scheduleNextNativeNewsAlarm,LiteraryNewsDeliveryCoordinator} from './literary-news-delivery-worker.mjs';
 const current=new Date('2026-10-09T13:25:00Z');
 const item=id=>({id,kind:'news',eventDate:'2026-10-09',publishedAt:current.toISOString(),verifiedAt:current.toISOString(),
@@ -54,6 +54,69 @@ describe('durable changed-item admission cursor',()=>{
     expect(storage.put).not.toHaveBeenCalled();
     const options=capture.mock.calls[0][0];await options.saveCaptureProgress(progress);
     expect(storage.put).toHaveBeenCalledExactlyOnceWith(NEWS_CAPTURE_PROGRESS_KEY,progress);
+  });
+  it('preserves all six normal batches before using two spare batches for a finite fresh tail reserve',async()=>{
+    const feed={items:Array.from({length:40},(_,index)=>({...item('pool-'+index),
+      publishedAt:new Date(current.getTime()-index*3600000).toISOString()}))};
+    let progress;
+    for(let tick=0;tick<6;tick++){
+      const at=new Date(current.getTime()+tick*300000),plan=await planNewsCapture(feed,at,progress);
+      expect(plan.ids).toEqual(Array.from({length:4},(_,offset)=>'pool-'+(tick*4+offset)));
+      progress=completedNewsCaptureProgress(plan,plan.ids,at);
+      expect(progress.entries).toHaveLength((tick+1)*4);expect(progress.reserveEntries).toEqual([]);
+    }
+    for(let tick=6;tick<8;tick++){
+      const at=new Date(current.getTime()+tick*300000),plan=await planNewsCapture(feed,at,progress);
+      expect(plan.ids).toEqual(Array.from({length:4},(_,offset)=>'pool-'+(39-(tick-6)*4-offset)));
+      progress=completedNewsCaptureProgress(plan,plan.ids,at);
+      expect(progress.entries).toHaveLength(24);expect(progress.reserveEntries).toHaveLength((tick-5)*4);
+    }
+    expect(checkedNewsCaptureProgress(progress)).toBe(progress);
+    expect((await planNewsCapture(feed,new Date(current.getTime()+40*60000),progress)).ids).toEqual([]);
+    const at=new Date(current.getTime()+120*60000),normal=await planNewsCapture({items:feed.items.slice(0,24)},at,progress);
+    const combined=await planNewsCapture(feed,at,progress);
+    expect(combined.ids).toEqual(normal.ids);expect(combined.ids).toEqual(['pool-0','pool-1','pool-2','pool-3']);
+  });
+  it('fills only spare slots after new normal arrivals and reuses the original current-feed proof',async()=>{
+    const feed={items:Array.from({length:33},(_,index)=>({...item('pool-'+index),
+      publishedAt:new Date(current.getTime()-index*3600000).toISOString()}))};
+    let progress;
+    for(let tick=0;tick<6;tick++){
+      const at=new Date(current.getTime()+tick*300000),plan=await planNewsCapture(feed,at,progress);
+      progress=completedNewsCaptureProgress(plan,plan.ids,at);
+    }
+    const arrival=new Date(current.getTime()+31*60000);
+    feed.items.unshift(...Array.from({length:3},(_,i)=>({...item('new-'+i),publishedAt:arrival.toISOString()})));
+    const original=structuredClone(feed),plan=await planNewsCapture(feed,new Date(current.getTime()+32*60000),progress);
+    expect(plan.ids).toEqual(['new-0','new-1','new-2','pool-32']);
+    expect(plan.liveIds).toHaveLength(24);expect(plan.liveReserveIds).toHaveLength(8);expect(feed).toEqual(original);
+  });
+  it('retains reserve retry backoff and promotes a captured reserve identity without treating it as new',async()=>{
+    const feed={items:Array.from({length:25},(_,index)=>({...item('pool-'+index),
+      publishedAt:new Date(current.getTime()-index*3600000).toISOString()}))};
+    let progress;
+    for(let tick=0;tick<6;tick++){
+      const plan=await planNewsCapture(feed,current,progress);progress=completedNewsCaptureProgress(plan,plan.ids,current);
+    }
+    const tail=await planNewsCapture(feed,new Date(current.getTime()+60000),progress);
+    expect(tail.ids).toEqual(['pool-24']);
+    progress=completedNewsCaptureProgress(tail,[],new Date(current.getTime()+60000),tail.ids);
+    expect((await planNewsCapture(feed,new Date(current.getTime()+2*60000),progress)).ids).toEqual([]);
+    const retry=await planNewsCapture(feed,new Date(current.getTime()+31*60000),progress);
+    expect(retry.ids).toEqual(['pool-24']);progress=completedNewsCaptureProgress(retry,retry.ids,new Date(current.getTime()+31*60000));
+    const promoted=await planNewsCapture({...feed,withdrawals:[{id:'pool-0'}]},new Date(current.getTime()+32*60000),progress);
+    expect(promoted.ids).toEqual([]);expect(promoted.liveReserveIds).toEqual([]);
+    const updated=completedNewsCaptureProgress(promoted,[],new Date(current.getTime()+32*60000));
+    expect(updated.entries.some(row=>row.id==='pool-24')).toBe(true);expect(updated.reserveEntries).toBeUndefined();
+  });
+  it('rejects malformed, oversized or duplicate reserve cursor lanes while accepting legacy checkpoints',()=>{
+    const entry={id:'first',revision:'a'.repeat(64),capturedAt:current.toISOString()};
+    expect(checkedNewsCaptureProgress({schemaVersion:1,entries:[entry]})).toEqual({schemaVersion:1,entries:[entry]});
+    for(const value of [{schemaVersion:1,entries:[entry],reserveEntries:[entry]},
+      {schemaVersion:1,entries:[],reserveEntries:{}},
+      {schemaVersion:1,entries:[],reserveEntries:[{...entry,revision:'invalid'}]},
+      {schemaVersion:1,entries:[],reserveEntries:Array.from({length:9},(_,index)=>({...entry,id:'tail-'+index}))}])
+      expect(()=>checkedNewsCaptureProgress(value)).toThrow('delivery_capture_progress_invalid');
   });
   it.each([{schemaVersion:2,entries:[]},{schemaVersion:1,entries:[{id:'a',revision:'bad',capturedAt:current.toISOString()}]}])
     ('rebuilds malformed optimization cursor through the original guarded capture',async progress=>{

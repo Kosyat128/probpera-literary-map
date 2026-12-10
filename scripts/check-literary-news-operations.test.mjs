@@ -270,6 +270,21 @@ describe('bounded read-only news operations projection', () => {
     const partial = structuredClone(value.feed); partial.items = [];
     await expect(newsOperationsSupplyCandidates(partial, destination, value.current)).rejects.toThrow();
   });
+  it('counts verified secondary reserve separately and does not report an empty queue when it has a ready story', async () => {
+    const value = await overdueInput('2026-10-09T09:18:00.000Z');
+    value.dueRows = [];
+    Object.assign(value.supply, { readyNow: 0, readyByClose: 0, missing: 1 });
+    value.reserveCandidateCount = 1;
+    value.reserveSupply = { ...value.supply, readyNow: 1, readyByClose: 1, missing: 0 };
+    const report = await summarizeNewsOperations(value);
+    expect(report.telegram.reserve.counts).toMatchObject({ candidateCount: 2, readyNow: 1, readyByClose: 1 });
+    expect(report.telegram.reserve.secondaryCounts).toMatchObject({ candidateCount: 1, readyNow: 1 });
+    expect(report.failures).not.toContain('operations_delivery_reserve_empty');
+    value.reserveSupply.readyByClose = 2;
+    const rejected = await summarizeNewsOperations(value);
+    expect(rejected.failures).toContain('operations_supply_invalid');
+    expect(rejected.telegram.reserve.counts).toBeNull();
+  });
   it('alerts a verified material delivery gap after noon without claiming pending supply is empty', async () => {
     const report = await summarizeNewsOperations(await cadenceInput());
     expect(report.status).toBe('failed'); expect(report.failures).toEqual(['operations_delivery_cadence_deficit']);
@@ -551,6 +566,26 @@ describe('bounded read-only news operations projection', () => {
     expect(report.preparation.inferenceBudget).toEqual({ day: '2026-11-11', reservedCalls: 47, draftRequests: 40,
       releasedBudget: { aiCalls: 60, draftRequests: 45 }, nextEligibility: {
         draft: { allowed: true, reason: null, nextEligibleAt: null }, review: { allowed: true, reason: null, nextEligibleAt: null } } });
+  });
+  it('accepts a UTC budget deferral only with a matching ledger reservation and reset', async () => {
+    const value = await deferredBudgetInput({ reservedCalls: 47, draftRequests: 36,
+      reportAt: '2026-10-09T09:00:00.000Z', currentAt: '2026-10-09T09:01:00.000Z' });
+    const usage = { draft: { calls: 22, inputTokens: 1400, outputTokens: 600 },
+      review: { calls: 12, inputTokens: 4200, outputTokens: 600 } };
+    const retryAfterAt = '2026-10-10T00:00:00.000Z';
+    value.ledger.utcInferenceBudgets = [{ day: '2026-10-09', reservedCalls: 80, usage }];
+    Object.assign(value.preparationReport, { stoppedReason: 'ai_utc_budget_exhausted', retryAfterAt,
+      utcBudgetObservedAt: value.preparationReport.checkedAt,
+      utcInferenceBudget: { day: '2026-10-09', reservedCalls: 80, maximum: 80, remainingCalls: 0, nextEligibleAt: retryAfterAt } });
+    Object.assign(value.preparationAttempt, { reason: 'ai_utc_budget_exhausted', retryAfterAt });
+    const report = await summarizeNewsOperations(value);
+    expect(report.preparation).toMatchObject({ budgetDeferred: true, quotaCooldown: false, retryAfterAt,
+      utcInferenceBudget: { remainingCalls: 0, usage } });
+    expect(report.failures).not.toContain('operations_preparation_degraded');
+    value.preparationReport.utcInferenceBudget.reservedCalls = 79;
+    const invalid = await summarizeNewsOperations(value);
+    expect(invalid.preparation.budgetDeferred).toBe(false);
+    expect(invalid.failures).toContain('operations_preparation_degraded');
   });
   it('retains a confirmed per-run request budget stop with its real provider_degraded attempt', async () => {
     const value = await input();

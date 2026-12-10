@@ -5,7 +5,9 @@ import { createDeliveryRequestBudget, runDeliveryTick, runDeliveryCaptureTick } 
 import { buildPublishedNewsFeed, newsDigest, newsSnapshotPayload } from '../lib/literary-news-publication.mjs';
 import { pendingNewsSourceState } from '../lib/literary-news-state.mjs';
 import { newsPostKey, prepareNewsPost, reconcileNewsSnapshot } from '../lib/literary-news-social.mjs';
-import { currentNativeNewsDueRows, fetchNativeNewsAdmissionFeed, NATIVE_NEWS_ADMISSION_FEED_URL, selectNativeNewsAdmissionIds } from '../lib/literary-news-native-admissions.mjs';
+import { currentNativeNewsDueRows, fetchNativeNewsAdmissionFeed, NATIVE_NEWS_ADMISSION_FEED_URL, selectNativeNewsAdmissionIds,
+  selectNativeNewsReserveIds, NATIVE_NEWS_RESERVE_MAX_ITEMS } from '../lib/literary-news-native-admissions.mjs';
+import { planNewsCapture, completedNewsCaptureProgress } from '../lib/literary-news-capture-progress.mjs';
 import { makeDeliveryMediaIndex, DELIVERY_MEDIA_INDEX_KEY } from '../lib/literary-news-delivery-media-profile.mjs';
 
 const current = new Date('2026-10-02T12:00:00Z'), release = 'a'.repeat(40);
@@ -65,7 +67,8 @@ async function tickFixture(feed, { store = memoryStore(), response = () => publi
     throw Error('unexpected_provider_method');
   });
   const options={ env, now: () => current, fetchImpl,createClientImpl: () => client, storeFactory: () => store };
-  return { store, client, env, fetchImpl, run: async () => {
+  return { store, client, env, fetchImpl, capture: extra => runDeliveryCaptureTick({...options,...extra}),
+    dispatch: () => runDeliveryTick(options), run: async () => {
     const capture=await runDeliveryCaptureTick(options);
     if(capture.status!=='admissions_captured')return capture;
     const delivery=await runDeliveryTick(options);
@@ -166,6 +169,58 @@ describe('native hourly capture uses the genuine complete public snapshot and ex
     expect(selectNativeNewsAdmissionIds({ items: rows }, current)).toEqual(['tie-a', 'tie-b', 'future-event', 'after-midnight', 'date-only']);
     expect(JSON.stringify(rows)).toBe(before);
     expect(selectNativeNewsAdmissionIds({ items: Array.from({ length: 40 }, (_, i) => item(`n-${i}`)) }, current)).toHaveLength(24);
+  });
+});
+
+describe('bounded fresh reserve beyond the normal 24 admissions', () => {
+  it('selects at most eight disjoint oldest-still-fresh records and preserves normal ordering and source dates', () => {
+    const records=Array.from({length:40},(_,index)=>item('pool-'+index,new Date(current.getTime()-index*3600000).toISOString()));
+    records.push(item('stale','2026-09-24T11:59:59Z'),item('future','2026-10-02T13:00:00Z'),item('unknown',null),
+      item('calendar','2026-10-01',{kind:'calendar'}),item('expired','2026-10-01',{kind:'announcement',eventDate:'2026-10-01'}),
+      item('withdrawn','2026-09-26T12:00:00Z'),
+      item('politics','2026-09-26T12:00:00Z',{title:{ru:'Парламент принял новый закон',en:'Parliament adopted a new law'}}),
+      item('excluded-topic','2026-09-26T12:00:00Z',{title:{ru:'Новая библиотека в Украине',en:'New library in Ukraine'}}));
+    const feed={items:records,withdrawals:[{id:'withdrawn'}]},before=structuredClone(feed);
+    const regular=selectNativeNewsAdmissionIds(feed,current),reserve=selectNativeNewsReserveIds(feed,current);
+    expect(regular).toEqual(Array.from({length:24},(_,i)=>'pool-'+i));
+    expect(reserve).toEqual(Array.from({length:NATIVE_NEWS_RESERVE_MAX_ITEMS},(_,i)=>'pool-'+(39-i)));
+    expect(reserve.every(id=>!regular.includes(id))).toBe(true);expect(feed).toEqual(before);
+    expect(selectNativeNewsReserveIds({items:records.slice(0,24)},current)).toEqual([]);
+  });
+
+  it('expires tail records at the original source cutoff and never refreshes their dates to create reserve supply', () => {
+    const records=Array.from({length:24},(_,index)=>item('normal-'+index));
+    records.push(item('last-fresh',new Date(current.getTime()-7*86400000).toISOString()));
+    const feed={items:records};
+    expect(selectNativeNewsReserveIds(feed,current)).toEqual(['last-fresh']);
+    expect(selectNativeNewsReserveIds(feed,new Date(current.getTime()+1))).toEqual([]);
+  });
+
+  it('captures fresh reserve through the genuine public proof and preserves sent receipts when the cursor is replayed', async () => {
+    const feed=await completeFeed(Array.from({length:36},(_,index)=>item('pool-'+index,new Date(current.getTime()-index*3600000).toISOString())));
+    const proof=JSON.stringify(feed),f=await tickFixture(feed);let progress={schemaVersion:1,entries:[]};
+    for(let tick=0;tick<7;tick++){
+      const result=await f.capture({captureProgress:progress,saveCaptureProgress:value=>{progress=value;}});
+      expect(result).toMatchObject({status:'admissions_captured',capturedCandidates:4,newAdmissions:4,deliveredThisRun:0});
+    }
+    expect(progress.entries).toHaveLength(24);expect(progress.reserveEntries).toHaveLength(4);
+    const tail=f.store.rows.get(newsPostKey('pool-35',destination)).state;
+    expect(tail.prepared.publication).toEqual({snapshotId:feed.snapshot.id,release:feed.snapshot.release});
+    expect(tail.prepared.temporal.publishedAt).toBe(feed.items.find(row=>row.id==='pool-35').publishedAt);
+    expect(tail.prepared.payload.text).toContain('pool-35');
+    const receipts=new Map();let remote=100;
+    for(const [key,row] of f.store.rows)if(key.startsWith('post:')){
+      f.store.seed(key,{...row.state,status:'sent_current',remoteId:String(++remote),
+        acknowledgedRevision:row.state.desiredRevision,firstAcknowledgedAt:current.toISOString()});
+      receipts.set(key,structuredClone(f.store.rows.get(key)));
+    }
+    progress={...progress,reserveEntries:[]};
+    expect(await f.capture({captureProgress:progress,saveCaptureProgress:value=>{progress=value;}}))
+      .toMatchObject({status:'admissions_captured',capturedCandidates:4,newAdmissions:0,deliveredThisRun:0});
+    for(const [key,row] of receipts)expect(f.store.rows.get(key)).toEqual(row);
+    expect(await f.dispatch()).toMatchObject({deliveredThisRun:0});
+    expect(f.fetchImpl.mock.calls.some(([url])=>/\/(?:sendMessage|sendPhoto)$/.test(String(url)))).toBe(false);
+    expect(f.store.list).not.toHaveBeenCalled();expect(JSON.stringify(feed)).toBe(proof);
   });
 });
 

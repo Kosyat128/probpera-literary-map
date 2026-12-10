@@ -55,7 +55,10 @@ async function captureReview(reviewed) {
   expect(articleText).toContain(reviewRequest.draft.facts[0].quote);
   expect(reviewRequest.draft.literaryEvidence).toContain(proposed.literaryEvidence);
   expect(articleText).toContain(reviewRequest.draft.literaryEvidence);
-  return reviewRequest.recentExisting;
+  const { fields, rows } = reviewRequest.recentExisting;
+  expect(fields).toEqual(['id', 'category', 'title', 'eventDate']);
+  expect(requests[1].messages[0].content).toContain('including different categories');
+  return rows.map(row => Object.fromEntries(fields.map((field, index) => [field, row[index]])));
 }
 
 describe('publication-ordered bounded independent review context', () => {

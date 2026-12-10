@@ -2,6 +2,30 @@ import {describe,it,expect,vi} from 'vitest';
 import {createPreparationBindingAi} from './literary-news-preparation-binding-ai.mjs';
 
 const request={phase:'draft',messages:[]};
+describe('Optional provider usage observation without changing model results',()=>{
+  it.each([
+    ['draft',{status:'completed',output_text:'{"fixture":true}',usage:{input_tokens:100,output_tokens:20,total_tokens:120}}],
+    ['review',{response:'{"fixture":true}',usage:{prompt_tokens:100,completion_tokens:20,total_tokens:120}}],
+  ])('projects only numeric usage for the existing%s protocol',async(phase,result)=>{
+    const observeUsage=vi.fn(),binding={run:vi.fn(async()=>({...result,private:'secret'}))};
+    const value=await createPreparationBindingAi(binding).request({...request,phase,observeUsage});
+    expect(value).toEqual({fixture:true});expect(observeUsage).toHaveBeenCalledExactlyOnceWith({inputTokens:100,outputTokens:20});
+  });
+  it('observes valid usage even when response JSON is rejected without retaining its contents',async()=>{
+    const observeUsage=vi.fn(),binding={run:vi.fn(async()=>({response:'private invalid JSON',
+      usage:{prompt_tokens:100,completion_tokens:20,total_tokens:120}}))};
+    await expect(createPreparationBindingAi(binding).request({...request,phase:'review',observeUsage}))
+      .rejects.toThrow('ai_response_json_invalid');
+    expect(observeUsage).toHaveBeenCalledExactlyOnceWith({inputTokens:100,outputTokens:20});
+  });
+  it('keeps a valid model response when optional usage is malformed or observation fails',async()=>{
+    const binding={run:vi.fn(async()=>({response:{fixture:true},usage:{input_tokens:'100',output_tokens:20}}))};
+    const observer=vi.fn();expect(await createPreparationBindingAi(binding).request({...request,observeUsage:observer})).toEqual({fixture:true});
+    expect(observer).not.toHaveBeenCalled();
+    binding.run.mockResolvedValue({response:{fixture:true},usage:{input_tokens:100,output_tokens:20}});
+    expect(await createPreparationBindingAi(binding).request({...request,observeUsage:()=>{throw Error('observer');}})).toEqual({fixture:true});
+  });
+});
 async function failed(error){
   const binding={run:vi.fn(async()=>{throw error;})},ai=createPreparationBindingAi(binding);
   const first=await ai.request(request).catch(value=>value);
