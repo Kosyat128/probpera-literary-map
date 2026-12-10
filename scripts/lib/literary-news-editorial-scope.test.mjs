@@ -108,9 +108,8 @@ describe('literary news editorial scope', () => {
     expect(newsEditorialExclusion({ sourceText: 'В книге «События» автор описывает президентские выборы.' })).toBe('politics_topic');
     const neutral = 'The publisher announced a new poetry collection for young readers.';
     expect(newsEditorialExclusion({ title: 'New poetry collection', sourceText: `${neutral}\nRelated articles\nUkrainian literature and political parties` })).toBeNull();
-    expect(newsEditorialExclusion({ sourceText: `<nav>Ukraine and foreign policy</nav><main><p>${neutral}</p></main><footer>Ukraine and political parties</footer>` })).toBeNull();
     expect(newsEditorialExclusion({ sourceText: `${neutral}\nPolitics | Ukraine | Privacy\nUkraine\nPolitics` })).toBeNull();
-    expect(newsEditorialExclusion({ sourceText: `<article><p>A study of government censorship is discussed.</p><footer>Ukraine news</footer></article>` })).toBe('politics_topic');
+    expect(newsEditorialExclusion({ sourceText: 'A study of government censorship is discussed.\nRead also\nUkraine news' })).toBe('politics_topic');
   });
 
   test('is bounded, deterministic and does not mutate inputs', () => {

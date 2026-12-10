@@ -76,15 +76,8 @@ function sourceJurisdiction(source) {
 }
 
 function articleLead(value) {
-  let text = normalized(value, 24000);
-  // Only the article/main region of HTML is eligible; discard common shared
-  // page chrome before looking at the limited lead of already extracted text.
-  const region = text.match(/<(?:article|main)\b[^>]*>([\s\S]*?)<\/(?:article|main)>/u);
-  if (region) text = region[1];
-  text = text.replace(/<(?:script|style|nav|footer)\b[^>]*>[\s\S]*?<\/(?:script|style|nav|footer)>/gu, '\n')
-    .replace(/<\/?(?:p|div|h[1-6]|section|br)\b[^>]*>/gu, '\n').replace(/<[^>]*>/gu, ' ')
-    .replace(/&(?:nbsp|amp|quot|apos);/gu, ' ');
-  const lines = text.slice(0, 6000).split(/\r?\n/u).slice(0, 48);
+  const text = normalized(value, 6000);
+  const lines = text.split(/\r?\n/u).slice(0, 48);
   const lead = [];
   for (const line of lines) {
     const clean = line.trim();
@@ -100,7 +93,7 @@ function articleLead(value) {
 /**
  * Bounded, Worker-compatible topical filter. title/summary may be strings or
  * {ru,en,uk}; source is the registered source with its article URL. sourceText
- * is extracted article text (HTML is tolerated). No I/O, mutation or name-based
+ * is extracted plain article text. No I/O, mutation or name-based
  * inference. A null result is not a substitute for independent content review.
  */
 export function newsEditorialExclusion(input) {
