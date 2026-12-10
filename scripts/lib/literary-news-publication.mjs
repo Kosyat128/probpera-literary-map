@@ -2,6 +2,7 @@ import limits from "../../data/news/contract.json" with { type: "json" };
 import { resolveNewsTimeZone, selectReviewed, validTimestamp } from "./literary-news-reviewed.mjs";
 import { newsArticleThumbnail } from "./literary-news-thumbnails.mjs";
 import {newsJsonDigest,newsJsonByteSize} from './literary-news-json.mjs';
+import { newsEditorialExclusion } from './literary-news-editorial-scope.mjs';
 
 export const NEWS_PUBLICATION_POLICY = "reviewed-v2-explicit-withdrawals";
 export const NEWS_ARCHIVE_PUBLICATION_POLICY = "reviewed-v2-archive-explicit-withdrawals";
@@ -45,7 +46,7 @@ export async function buildPublishedNewsFeed({ records, state, current = new Dat
   timeZone = resolveNewsTimeZone(timeZone);
   const tombstones = validNewsWithdrawals(withdrawals).filter((row) => Date.parse(row.withdrawnAt) <= current.getTime());
   const removed = new Set(tombstones.map((row) => row.id));
-  const items = selectReviewed(records.filter((row) => !removed.has(row?.id)), current, timeZone,
+  const items = selectReviewed(records.filter((row) => !removed.has(row?.id) && !newsEditorialExclusion(row)), current, timeZone,
     { includeExpiredAnnouncements: archive }).map(publicNewsItem);
   if (items.length > limits.maxItems || state.sources.length > limits.maxSources) throw new Error("public_snapshot_over_capacity");
   const feed = {

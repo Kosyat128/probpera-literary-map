@@ -17140,5 +17140,149 @@
       "language": "en"
     },
     "verification": "confirmed"
+  },
+  {
+    "id": "booker-2027-judges-20261209",
+    "category": "awards",
+    "kind": "news",
+    "eventDate": "2026-12-09",
+    "publishedAt": "2026-12-09T09:00:00Z",
+    "verifiedAt": "2026-12-10T12:22:28Z",
+    "title": {
+      "ru": "Лорри Мур возглавит жюри Букеровской премии 2027",
+      "en": "Lorrie Moore will chair the Booker Prize 2027 jury"
+    },
+    "summary": {
+      "ru": "Организаторы объявили состав жюри из пяти человек и открыли приём заявок от издателей. Председателем стала американская писательница Лорри Мур.",
+      "en": "The organisers announced the five-member judging panel and opened submissions from publishers. American writer Lorrie Moore will chair the jury."
+    },
+    "source": {
+      "name": "The Booker Prizes",
+      "url": "https://thebookerprizes.com/media-centre/press-releases/lorrie-moore-announced-as-chair-of-judges-for-the-booker-prize-2027",
+      "language": "en"
+    },
+    "verification": "confirmed",
+    "region": "europe",
+    "eventKey": "booker:2027:judges-announced"
+  },
+  {
+    "id": "strega-ragazzi-2026-winners-20261204",
+    "category": "awards",
+    "kind": "news",
+    "eventDate": "2026-12-04",
+    "publishedAt": "2026-12-04",
+    "verifiedAt": "2026-12-10T12:22:28Z",
+    "title": {
+      "ru": "Названы лауреаты детской премии Стрега 2026",
+      "en": "2026 Premio Strega Ragazze e Ragazzi winners announced"
+    },
+    "summary": {
+      "ru": "Лауреатами стали Лаура Имаи Мессина, Лена Фрёландер-Ульф и Антонио Кармона. Книги выбрали школьные читательские жюри; награды вручили 4 декабря в Риме.",
+      "en": "Laura Imai Messina, Lena Frölander-Ulf and Antonio Carmona won the prize. School-reader juries selected the books; the awards were presented in Rome on 4 December."
+    },
+    "source": {
+      "name": "Premio Strega Ragazze e Ragazzi",
+      "url": "https://www.premiostrega.it/PSR/vincono-lundicesima-edizione-laura-imai-messina-lena-frolander-ulf-e-antonio-carmona/",
+      "language": "it"
+    },
+    "verification": "confirmed",
+    "region": "europe",
+    "eventKey": "strega-ragazze-ragazzi:2026:winners"
+  },
+  {
+    "id": "fnac-france-inter-2027-finalists-20261204",
+    "category": "awards",
+    "kind": "news",
+    "eventDate": "2026-12-04",
+    "publishedAt": "2026-12-08",
+    "verifiedAt": "2026-12-10T12:22:28Z",
+    "title": {
+      "ru": "Объявлены пять финалистов премии Fnac-France Inter 2027",
+      "en": "Five finalists announced for the 2027 Fnac-France Inter prize"
+    },
+    "summary": {
+      "ru": "Организаторы представили финалистов премии за комиксы и графические романы. Победителя объявят 6 января 2027 года в эфире France Inter.",
+      "en": "The organisers have named the finalists for their comics and graphic novels prize. The winner will be announced on France Inter on 6 January 2027."
+    },
+    "source": {
+      "name": "L'Éclaireur Fnac",
+      "url": "https://leclaireur.fnac.com/selection/cp72337-prix-bd-fnac-france-inter-2027-decouvrez-les-finalistes-et-la-selection/",
+      "language": "fr"
+    },
+    "verification": "confirmed",
+    "region": "europe",
+    "eventKey": "fnac-france-inter:2027:five-finalists"
+  },
+  {
+    "id": "tiny-bunny-first-teaser-20261207",
+    "category": "adaptations",
+    "kind": "news",
+    "eventDate": "2026-12-07",
+    "publishedAt": "2026-12-07",
+    "verifiedAt": "2026-12-10T12:22:28Z",
+    "title": {
+      "ru": "Представлен первый тизер экранизации «Зайчика»",
+      "en": "First teaser released for the Tiny Bunny adaptation"
+    },
+    "summary": {
+      "ru": "«Эксмо» сообщило о первом видео анимационного сериала «Иви» по визуальной новелле, основанной на рассказе Дмитрия Мордаса. Проект создают «Иви» и «Эксмо»; работа над его визуальным обликом продолжается.",
+      "en": "Eksmo reported the release of the first video from Ivi's animated series adapting the visual novel based on Dmitry Mordas's short story. Ivi and Eksmo are developing the project, whose visual design is still in progress."
+    },
+    "source": {
+      "name": "Эксмо",
+      "url": "https://eksmo.ru/news/ivi-pokazal-pervyy-tizer-zaychika-12-26-ID16394808/",
+      "language": "ru"
+    },
+    "verification": "confirmed",
+    "region": "europe",
+    "eventKey": "tiny-bunny:animated-series:first-teaser:2026"
+  },
+  {
+    "id": "knizhnye-lyudi-2026-ceremony-announcement",
+    "category": "awards",
+    "kind": "announcement",
+    "eventDate": "2026-12-16",
+    "publishedAt": "2026-12-08",
+    "verifiedAt": "2026-12-10T12:22:28Z",
+    "title": {
+      "ru": "Лауреатов премии «Книжные люди» объявят 16 декабря",
+      "en": "Knizhnye Lyudi prize winners to be announced on 16 December"
+    },
+    "summary": {
+      "ru": "Церемония второго сезона пройдёт в библиотеке-читальне имени И. С. Тургенева. Организаторы назовут обладателя гран-при и лауреатов в художественной, детской и нон-фикшн литературе.",
+      "en": "The second-season ceremony will take place at the I. S. Turgenev Library and Reading Room. The organisers will announce the grand prix recipient and winners in fiction, children's books and nonfiction."
+    },
+    "source": {
+      "name": "Эксмо",
+      "url": "https://eksmo.ru/eksmo-news/tseremoniya-nagrazhdeniya-premii-knizhnye-lyudi-ID16394840/",
+      "language": "ru"
+    },
+    "verification": "confirmed",
+    "region": "europe",
+    "eventKey": "knizhnye-lyudi:2026:ceremony-announcement"
+  },
+  {
+    "id": "moscow-book-chart-sunrise-on-the-reaping-20261209",
+    "category": "publishing",
+    "kind": "news",
+    "eventDate": "2026-12-09",
+    "publishedAt": "2026-12-09",
+    "verifiedAt": "2026-12-10T12:26:36Z",
+    "title": {
+      "ru": "«Рассвет Жатвы» возглавил недельный книжный рейтинг Москвы",
+      "en": "Sunrise on the Reaping tops Moscow's weekly book chart"
+    },
+    "summary": {
+      "ru": "9 декабря представлен рейтинг продаж столичных книжных магазинов за неделю с 30 ноября по 6 декабря. Роман Сьюзен Коллинз сохранил первое место; всего в десятку вошли пять книг её серии «Голодные игры».",
+      "en": "The sales chart for Moscow bookshops covering 30 November to 6 December was presented on 9 December. Suzanne Collins's novel retained first place, with five Hunger Games books in the top ten."
+    },
+    "source": {
+      "name": "Эксмо / Что читает Москва?",
+      "url": "https://eksmo.ru/eksmo-news/golodnye-igry-uderzhivayut-liderstvo-v-knizhnom-reytinge-ID16395139/",
+      "language": "ru"
+    },
+    "verification": "confirmed",
+    "region": "europe",
+    "eventKey": "moscow-book-chart:2026-11-30:2026-12-06"
   }
 ]

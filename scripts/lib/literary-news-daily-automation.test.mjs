@@ -41,6 +41,18 @@ function options(details, ai = aiFixture(), extra = {}) {
 }
 
 describe("bounded annual grounded daily news automation (no live provider or publication)", () => {
+  it('holds excluded source topics without spending quota and checks draft scope before independent review', async () => {
+    const excluded = detail(1);
+    excluded.evidence.headline = 'A Ukrainian literary festival in Kyiv';
+    const ai = aiFixture({ mutateDraft: n => n === 2 ? {
+      title: { ru: 'Книга о парламентских выборах', en: 'A book about parliamentary elections' },
+    } : {} });
+    const result = await runDailyNewsAutomation(options([excluded, detail(2), detail(3)], ai));
+    expect(ai.requests.map(({ phase, n }) => [phase, n])).toEqual([['draft', 2], ['draft', 3], ['review', 3]]);
+    expect(result.report.held.map(row => row.reason)).toEqual(['daily_editorial_ukraine_topic', 'daily_editorial_politics_topic']);
+    expect(result.profile.records).toHaveLength(1);
+    expect(ai.requests.at(-1).messages[0].content).toContain('Do not conceal an excluded subject');
+  });
   it('holds the real discovery-only Hay Festival profile before spending AI quota without changing its frozen policy', async () => {
     const source = LITERARY_NEWS_SOURCES.find(row => row.id === 'hay-festival-queretaro'), article = detail(0);
     expect(source).toBeDefined(); expect(Object.isFrozen(source)).toBe(true); expect(source.topics).toBeUndefined();
@@ -158,7 +170,7 @@ describe("bounded annual grounded daily news automation (no live provider or pub
     const first = await runDailyNewsAutomation(options([detail(0, at), detail(1, at), detail(2, at)], ai, { current: at }));
     expect(first.report).toMatchObject({ stoppedReason: "ai_http_429", providerCode: 3040, newlyAccepted: 1,
       reservedAiCallsToday: 4, retryAfterAt: "2026-09-29T12:30:00.000Z" });
-    expect(first.state.providerStop).toEqual({ reason: "ai_http_429", httpStatus: 429,
+    expect(first.state.providerStop).toEqual({ reason: "ai_http_429", httpStatus: 429, providerCode: 3040,
       observedAt: at.toISOString(), retryAfterAt: "2026-09-29T12:30:00.000Z" });
     expect(ai.requests.map(row => [row.n, row.phase])).toEqual([[0, "draft"], [0, "review"], [1, "draft"], [1, "review"]]);
 

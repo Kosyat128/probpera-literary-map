@@ -4,6 +4,7 @@ import { newsAnnouncementEligible } from "./literary-news-reviewed.mjs";
 import { dailyPublicationEpoch } from "./literary-news-daily-profile.mjs";
 import { selectNewsMedia } from "./literary-news-media-policy.mjs";
 import { reserveNewsDeliverySlot } from "./literary-news-pacing.mjs";
+import { newsEditorialExclusion } from "./literary-news-editorial-scope.mjs";
 import socialConfiguration from "../../data/news/social-destinations.json" with { type: "json" };
 
 /** JSONB may reorder every object, including objects inside Telegram entities.
@@ -264,14 +265,16 @@ export async function reconcileNewsSnapshot(store, feed, destinations, now = new
   await verifyPublishedNewsSnapshot(feed);
   if (feed.timeZone !== "Europe/Moscow" || feed.fallbackCapturedAt
     || Math.abs(now.getTime() - Date.parse(feed.generatedAt)) > 300000) throw new Error("public_snapshot_not_current");
-  let items = feed.items;
+  const withdrawnIds = new Set(feed.withdrawals.map(row => row.id));
+  const eligibleItems = feed.items.filter(item => !withdrawnIds.has(item.id) && !newsEditorialExclusion(item));
+  let items = eligibleItems;
   if (boundedCaptureIds !== undefined) {
     if (!Array.isArray(boundedCaptureIds) || boundedCaptureIds.length > 24
       || new Set(boundedCaptureIds).size !== boundedCaptureIds.length
       || !Array.isArray(destinations) || destinations.length !== 1 || destinations[0]?.platform !== 'telegram')
       throw Error('bounded_capture_invalid');
     checkedDestination(destinations[0]);
-    const byId = new Map(feed.items.map(item => [item.id, item]));
+    const byId = new Map(eligibleItems.map(item => [item.id, item]));
     const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
     items = boundedCaptureIds.map(id => {
       const item = byId.get(id), published = dailyPublicationEpoch(item?.publishedAt);

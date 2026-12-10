@@ -32,6 +32,15 @@ describe('explicit reviewed archive keeps historical announcements without autho
     await expect(buildPublishedNewsFeed({records,current,release,state,archive:true,contractVersion:1}))
       .rejects.toThrow('public_archive_contract_required');
   });
+  it('applies the editorial boundary to the live feed and every fallback projection', async () => {
+    const allowed = reviewed.find(row => row.id === 'tolstoy-birthday-2026');
+    const excluded = { ...allowed, id: 'ukraine-fixture',
+      title: { ru: 'Украинские литературные чтения', en: 'Ukrainian literary readings' } };
+    for (const [archive, contractVersion] of [[false, 1], [false, 2], [true, 2]]) {
+      const feed = await buildPublishedNewsFeed({ records: [allowed, excluded], current, release, state, archive, contractVersion });
+      expect(feed.items.map(row => row.id)).toEqual([allowed.id]);
+    }
+  });
   it('negotiates the explicit archive URL and cannot reuse a current projection in the reader cache',async()=>{
     const env={NEWS_RELEASE_SHA:release,NEWS_STATE:{get:async()=>null}};
     const reader=new LiteraryNewsPublicReader({storage:{}},env,{now:()=>current});

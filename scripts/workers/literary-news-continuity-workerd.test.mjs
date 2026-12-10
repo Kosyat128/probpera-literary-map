@@ -5,14 +5,19 @@ import {Miniflare,convertV4MiniflareOptions,Log,LogLevel} from 'miniflare';
 
 describe('continuity state in real SQLite-backed Durable Object storage',()=>{
   it('persists changed-item progress and exact timer advice between separate requests without outbound access',async()=>{
+    // workerd clamps alarms in the past to the actual wall clock.
+    const current = new Date(Date.now() + 86_400_000);
+    current.setUTCHours(12, 0, 0, 0);
+    const day = current.toISOString().slice(0, 10);
+    const nextDispatchAt = new Date(current.getTime() + 105 * 60_000 + 29_592).toISOString();
     const result=await build({stdin:{contents:`
       import {captureChangedNativeNews,planNewsCapture,completedNewsCaptureProgress} from '../lib/literary-news-capture-progress.mjs';
       import {scheduleNextNativeNewsAlarm} from './literary-news-delivery-worker.mjs';
       export class ContinuityFixture {
         constructor(state){this.storage=state.storage;}
         async fetch(request){
-          const current=new Date('2026-12-01T12:00:00Z');
-          const feed={items:Array.from({length:8},(_,i)=>({id:'record-'+i,kind:'news',eventDate:'2026-12-01',
+          const current=new Date(${JSON.stringify(current.toISOString())});
+          const feed={items:Array.from({length:8},(_,i)=>({id:'record-'+i,kind:'news',eventDate:${JSON.stringify(day)},
             publishedAt:current.toISOString(),verifiedAt:current.toISOString()}))};
           const summary=await captureChangedNativeNews({storage:this.storage,capture:async({captureProgress,saveCaptureProgress})=>{
             const plan=await planNewsCapture(feed,current,captureProgress);
@@ -20,7 +25,7 @@ describe('continuity state in real SQLite-backed Durable Object storage',()=>{
             return{ids:plan.ids};
           }});
           await scheduleNextNativeNewsAlarm(this.storage,{NEWS_DELIVERY_ENABLED:'true'},
-            {status:'daily_target_deficit',nextDispatchAt:'2026-12-01T13:45:29.592Z'},current);
+            {status:'daily_target_deficit',nextDispatchAt:${JSON.stringify(nextDispatchAt)}},current);
           return Response.json({...summary,alarm:await this.storage.getAlarm()});
         }
         async alarm(){throw Error('fixture alarm must remain in the future');}
@@ -34,9 +39,10 @@ describe('continuity state in real SQLite-backed Durable Object storage',()=>{
       outboundService:async()=>{throw Error('outbound request forbidden');}}));
     try{
       const poll=async()=>(await runtime.dispatchFetch('https://fixture.internal/poll')).json();
-      expect(await poll()).toEqual({ids:['record-0','record-1','record-2','record-3'],alarm:Date.parse('2026-12-01T13:45:29.592Z')});
-      expect(await poll()).toEqual({ids:['record-4','record-5','record-6','record-7'],alarm:Date.parse('2026-12-01T13:45:29.592Z')});
-      expect(await poll()).toEqual({ids:[],alarm:Date.parse('2026-12-01T13:45:29.592Z')});
+      const alarm = Date.parse(nextDispatchAt);
+      expect(await poll()).toEqual({ids:['record-0','record-1','record-2','record-3'],alarm});
+      expect(await poll()).toEqual({ids:['record-4','record-5','record-6','record-7'],alarm});
+      expect(await poll()).toEqual({ids:[],alarm});
     }finally{await runtime.dispose();}
   },15000);
 });

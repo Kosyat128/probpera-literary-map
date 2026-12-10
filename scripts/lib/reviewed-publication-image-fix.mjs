@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { projectReviewedCrossSpawnSecurity } from "./reviewed-cross-spawn-security.mjs";
 
 const beforeImagePreparationRelease = "ef750cbb90c4e07100253a4580e8b422dab05115";
 const beforeEgressRecoveryRelease = "51b5c255d9e2822c17dda4c69b47d66e9b7fb831";
@@ -77,7 +78,7 @@ const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
 /** Read the pinned prior release only when an exact reviewed source matches. */
 export function projectPublicationImageFix(relativePath, source) {
-  let projected = source;
+  let projected = projectReviewedCrossSpawnSecurity(relativePath, source);
   for (const binding of files.get(relativePath) ?? []) {
     if (sha256(projected.replace(/\r\n?/gu, "\n")) !== binding.after) continue;
     const previous = execFileSync("git", ["show", `${binding.release}:${relativePath}`], {

@@ -104,6 +104,46 @@ test("a persistently busy reader stops after three attempts and shows an honest 
   expect(fallbacks).toBe(1);
 });
 
+test("fallback withdrawals prune an existing live view without replacing it with older snapshot contents", async ({ page }) => {
+  let unavailable = false;
+  const earlier = "2026-09-05T00:29:00Z";
+  const fallback = await buildPublishedNewsFeed({ records: [], current: new Date(earlier), timeZone: "America/Los_Angeles",
+    release: "a".repeat(40), withdrawals: [{ id: "remove", withdrawnAt: earlier, reason: "Reviewed fixture withdrawal." }],
+    state: { lastCheckedAt: earlier, refreshIntervalSeconds: 600, sources: [], pendingCount: 0 } });
+  await page.route("**/literary-news-snapshot.json", route => route.fulfill({ json: fallback }));
+  await page.route(endpoint, route => unavailable
+    ? respondFeed(route, { error: "snapshot_unavailable" }, 503)
+    : respondFeed(route, feed("America/Los_Angeles", [story("keep"), story("remove")])));
+  await page.goto("/#book-day", { waitUntil: "domcontentloaded" });
+  const panel = page.locator("#literary-news");
+  await expect(panel.locator("article")).toHaveCount(2, { timeout: 30_000 });
+  unavailable = true;
+  await panel.locator(".literary-news__refresh").click();
+  await expect(panel.locator("article")).toHaveCount(1);
+  await expect(panel.locator(".literary-news__headline")).toHaveText("Тестовое событие keep");
+});
+
+test("a second tab withdraws visible cards immediately and stale checkpoints cannot restore them", async ({ page, baseURL }) => {
+  await page.route(endpoint, route => respondFeed(route, feed("America/Los_Angeles", [story("keep"), story("remove")])));
+  await page.goto("/#book-day", { waitUntil: "domcontentloaded" });
+  const panel = page.locator("#literary-news");
+  await expect(panel.locator("article")).toHaveCount(2, { timeout: 30_000 });
+  const other = await page.context().newPage();
+  try {
+    await other.goto(new URL("/site.webmanifest", baseURL).href);
+    await other.evaluate(time => localStorage.setItem("probpera-literary-news-withdrawals-v1",
+      JSON.stringify({ schemaVersion: 2, reliable: true, rows: [["remove", time]] })), instant);
+    await expect(panel.locator("article")).toHaveCount(1);
+    await other.evaluate(() => localStorage.setItem("probpera-literary-news-withdrawals-v1",
+      JSON.stringify({ schemaVersion: 2, reliable: true, rows: [] })));
+    await page.bringToFront();
+    await panel.locator(".literary-news__refresh").click();
+    await expect(panel.locator(".literary-news__refresh")).toBeEnabled();
+    await expect(panel.locator("article")).toHaveCount(1);
+    await expect(panel.locator(".literary-news__headline")).toHaveText("Тестовое событие keep");
+  } finally { await other.close(); }
+});
+
 test("unmounting the news panel aborts its pending retry and does not request a fallback", async ({ page }) => {
   let attempts = 0, fallbacks = 0;
   // The intentional render error must not be sent to the live diagnostics store.
