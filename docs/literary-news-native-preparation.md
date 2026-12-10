@@ -45,6 +45,24 @@ Admission stops at 10 distinct accepted stories per
 day from October 9; earlier ledger days retain their original limit of 15. The shared admission window is 2026-09-29 inclusive to 2027-09-30 exclusive.
 Provider quota/rate errors stop further inference and retain prior checkpoints.
 
+An additional 80-call ceiling follows the provider's UTC day. It prevents the
+Moscow midnight release from allocating another batch before the provider's
+daily reset. On upgrade, the current UTC day is conservatively seeded from the
+overlapping Moscow counters. When the provider reports token usage, the ledger
+records only numeric input/output counts per phase and counts how many requests
+reported them. These counters do not measure the account's full neuron usage or
+guarantee capacity. A quota response still stops inference until its real reset.
+
+The delivery worker also captures up to eight reserve records outside the latest
+24, using only unused places in its existing four-item capture batch. These
+records must already appear in the complete public reviewed feed and pass the
+same seven-day freshness rule, editorial scope and withdrawal checks. An old
+remote receipt always retains its identity and prevents a second create. The
+reserve uses the existing publication window, pacing, and daily cap. Monitoring
+checks primary and reserve revisions separately and counts only pending jobs
+that match their current proof. A provider outage can be covered only while
+the verified reserve has fresh unsent records.
+
 Source OG/Twitter thumbnails remain display-only. They do not authorize social
 reuse. New social posts still require separately validated image rights, bytes,
 attribution and destination policy; the default automation report explicitly holds
@@ -67,6 +85,10 @@ the separate factual review remains mandatory. Unknown fields, invented fragment
 identifiers, duplicate fact references, altered offsets and mismatched catalogue
 hashes fail closed. The bounded request is checked before a durable AI reservation;
 there are no additional inference retries or counter resets.
+
+The latest 80 comparison records are sent as a compact table with their original
+IDs, categories, titles, dates, and order. This reduces repeated prompt fields
+while retaining the full source and the independent duplicate check.
 
 New accepted records retain compact evidence metadata. Its wire digest covers the
 canonical parsed response, not transport bytes. Profile validation checks internal

@@ -13,8 +13,9 @@ import { DAILY_NEWS_PROFILE_KEY, DAILY_NEWS_LEDGER_KEY, DAILY_NEWS_OWNER_KEY, DA
 import { verifyPublishedNewsSnapshot } from './lib/literary-news-publication.mjs';
 import { createNewsRuntimeStore, newsPostKey, newsSemanticRevision } from './lib/literary-news-social.mjs';
 import { NEWS_DELIVERY_MAX_INTERVAL_SECONDS, inspectNewsDeliveryPacing, newsDeliveryPacingKey } from './lib/literary-news-pacing.mjs';
-import { currentNativeNewsDueRows, selectNativeNewsAdmissionIds } from './lib/literary-news-native-admissions.mjs';
+import { currentNativeNewsDueRows, selectNativeNewsAdmissionLanes, NATIVE_NEWS_RESERVE_MAX_ITEMS } from './lib/literary-news-native-admissions.mjs';
 import { dailyInferenceBudgetGate } from './lib/literary-news-inference-budget.mjs';
+import { utcInferenceBudgetStatus } from './lib/literary-news-utc-inference-budget.mjs';
 import { DAILY_NEWS_DRAFT_DETAIL_REASONS, DAILY_NEWS_DRAFT_PROTOCOLS } from './lib/literary-news-draft-diagnostics.mjs';
 import { trustedSupabaseOrigin } from './lib/trusted-server-url.mjs';
 import { canonicalUrl, validTimestamp } from './lib/literary-news-reviewed.mjs';
@@ -46,6 +47,7 @@ const HELD_REASONS = new Set(['daily_article_evidence_unavailable', 'daily_draft
   'daily_publication_date_unknown', 'daily_source_not_approved', 'daily_review_cache_corrupt', 'daily_record_invalid',
   'daily_record_proof_invalid', 'daily_profile_capacity']);
 const DEFERRED_BUDGET_REASONS = new Set(['ai_daily_budget_deferred', 'ai_daily_candidate_budget_deferred']);
+const UTC_BUDGET_WAIT = 'ai_utc_budget_exhausted';
 const EXHAUSTED_BUDGET_REASONS = new Set(['ai_daily_budget_exhausted', 'ai_daily_candidate_budget_exhausted']);
 const DRAFT_DETAIL_REASONS = new Set(DAILY_NEWS_DRAFT_DETAIL_REASONS);
 const DRAFT_PROTOCOLS = new Set(DAILY_NEWS_DRAFT_PROTOCOLS);
@@ -117,7 +119,7 @@ function checkedPreparationAttempt(value, current) {
     || value.reason !== null && typeof value.reason !== 'string'
     || value.retryAfterAt !== null && !safeTime(value.retryAfterAt)) fail('operations_preparation_attempt_invalid');
   const reasons = ['ai_quota_exceeded', 'ai_http_429', 'ai_request_budget_exhausted', 'ai_daily_budget_exhausted',
-    'ai_daily_candidate_budget_exhausted', ...DEFERRED_BUDGET_REASONS, 'provider_cooldown', 'ai_request_unavailable', 'ai_response_incomplete',
+    'ai_daily_candidate_budget_exhausted', ...DEFERRED_BUDGET_REASONS, UTC_BUDGET_WAIT, 'provider_cooldown', 'ai_request_unavailable', 'ai_response_incomplete',
     'ai_response_json_invalid', 'daily_checkpoint_unconfirmed', 'daily_provider_unavailable'];
   const reason = value.reason === null ? null : reasons.includes(value.reason) ? value.reason : 'operations_check_failed';
   return { startedAt: value.startedAt, finishedAt: value.finishedAt, status: value.status, reason,
@@ -179,17 +181,24 @@ export function newsDeliveryCheckpointAge(checkpoint, current) {
 /** Supply lookup inputs come from the original complete public proof, never
  * from a partial feed or an unverified queue record. Only exact keys, hashes
  * and publication dates cross the service-only read boundary. */
-export async function newsOperationsSupplyCandidates(feed, destination, current) {
+async function newsOperationsSupplyLanes(feed, destination, current) {
   await verifyPublishedNewsSnapshot(feed);
   if (feed.timeZone !== DAILY_NEWS_WINDOW.timeZone || feed.fallbackCapturedAt
     || !safeTime(feed.generatedAt) || Math.abs(current - Date.parse(feed.generatedAt)) > 300000)
     fail('operations_public_feed_invalid');
   const byId = new Map(feed.items.map(item => [item.id, item]));
-  return Promise.all(selectNativeNewsAdmissionIds(feed, current).map(async id => {
+  const { primary, reserve } = selectNativeNewsAdmissionLanes(feed, current);
+  const payloads = ids => Promise.all(ids.map(async id => {
     const item = byId.get(id);
     return { key: newsPostKey(id, { ...destination, mode: 'on' }), textRevision: await newsSemanticRevision(item),
       temporal: { kind: item.kind, eventDate: item.eventDate, publishedAt: item.publishedAt, verifiedAt: item.verifiedAt } };
   }));
+  const [primaryCandidates, reserveCandidates] = await Promise.all([payloads(primary), payloads(reserve)]);
+  return { primary: primaryCandidates, reserve: reserveCandidates };
+}
+
+export async function newsOperationsSupplyCandidates(feed, destination, current) {
+  return (await newsOperationsSupplyLanes(feed, destination, current)).primary;
 }
 
 function checkedSupply(value, candidateCount, current) {
@@ -202,6 +211,16 @@ function checkedSupply(value, candidateCount, current) {
     || Boolean(value.ambiguous) !== Boolean(value.ambiguousFingerprint)) fail('operations_supply_invalid');
   return Object.fromEntries(['candidateCount', 'readyNow', 'readyByClose', 'ambiguous', 'acknowledged', 'inflight', 'missing', 'stale',
     'ambiguousFingerprint'].map(key => [key, value[key]]));
+}
+
+function combineSupply(main, reserve) {
+  if (!reserve) return main;
+  const counts = Object.fromEntries(['candidateCount', 'readyNow', 'readyByClose', 'ambiguous', 'acknowledged', 'inflight', 'missing', 'stale']
+    .map(key => [key, main[key] + reserve[key]]));
+  const fingerprints = [main.ambiguousFingerprint, reserve.ambiguousFingerprint].filter(Boolean);
+  counts.ambiguousFingerprint = fingerprints.length < 2 ? fingerprints[0] ?? null
+    : createHash('sha256').update(fingerprints.join(':')).digest('hex').slice(0, 32);
+  return counts;
 }
 
 const postReference = job => createHash('sha256').update(job.key + ':' + (job.desiredRevision || '')).digest('hex').slice(0, 24);
@@ -249,7 +268,7 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
   dayStatus, recentDayStatuses = [], dueRows, deliveryHeartbeat, destination, current = new Date(), expectedHead = null,
   preparationEnabled = true, preparationBlockReason = null, autoResumeEnabled = false, resumeScheduledAt = null,
   preparationAttempt = null, pacingRow = null, reservedPost = null, supply = null, supplyCandidateCount = null, readFailures = [],
-  publicReadFailure = null }) {
+  publicReadFailure = null, reserveSupply = null, reserveCandidateCount = null }) {
   if (!Number.isFinite(current.getTime())) fail('operations_clock_invalid');
   if (typeof preparationEnabled !== 'boolean' || typeof autoResumeEnabled !== 'boolean') fail('operations_configuration_invalid');
   const failures = READ_FAILURES.filter(code => Array.isArray(readFailures) && readFailures.includes(code));
@@ -301,6 +320,8 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
   const activeProviderStop = ledgerValid && ledger.providerStop && Date.parse(ledger.providerStop.retryAfterAt) > current.getTime()
     ? ledger.providerStop : null;
   const inferenceBudget = preparationEnabled && ledgerValid ? inferenceBudgetCounts(day, ledgerBudget, current) : null;
+  const utcInferenceBudget = preparationEnabled && ledgerValid && ledger.utcInferenceBudgets !== undefined
+    ? utcInferenceBudgetStatus(ledger, current) : null;
   const budgetProof = Boolean(preparationEnabled && profileValid && ledgerValid && ledgerBudget && !activeProviderStop
     && !failures.some(code => ['operations_profile_read_failed', 'operations_ledger_read_failed',
       'operations_preparation_report_read_failed', 'operations_preparation_attempt_read_failed'].includes(code))
@@ -343,9 +364,24 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
       budgetDeferred = Boolean(temporaryConfirmed || exhaustedConfirmed);
       if (temporaryConfirmed) budgetRetryAt = atReport.nextEligibleAt;
     }
+    if (preparationReport.stoppedReason === UTC_BUDGET_WAIT && utcInferenceBudget) {
+      const atReport = utcInferenceBudgetStatus(ledger, new Date(preparationAt));
+      const retry = atReport.nextEligibleAt;
+      const reported = preparationReport.utcInferenceBudget;
+      const sameReservation = reported?.day === atReport.day && reported.reservedCalls === atReport.reservedCalls
+        && reported.maximum === atReport.maximum && reported.remainingCalls === 0 && reported.nextEligibleAt === retry;
+      if (retry && atReport.remainingCalls === 0 && sameReservation && preparationReport.utcBudgetObservedAt === preparationAt
+        && preparationReport.status === 'budget_deferred'
+        && attempt.status === 'budget_deferred' && preparationReport.retryAfterAt === retry && attempt.retryAfterAt === retry
+        && current.getTime() <= Date.parse(retry) + PREPARATION_BUDGET_RETRY_GRACE) {
+        budgetDeferred = true;
+        budgetRetryAt = retry;
+      }
+    }
   }
   const claimedBudgetDeferral = preparationReport?.status === 'budget_deferred' || attempt?.status === 'budget_deferred'
-    || DEFERRED_BUDGET_REASONS.has(preparationReport?.stoppedReason) || DEFERRED_BUDGET_REASONS.has(attempt?.reason);
+    || DEFERRED_BUDGET_REASONS.has(preparationReport?.stoppedReason) || DEFERRED_BUDGET_REASONS.has(attempt?.reason)
+    || preparationReport?.stoppedReason === UTC_BUDGET_WAIT || attempt?.reason === UTC_BUDGET_WAIT;
   const requestBudgetStop = preparationReport?.stoppedReason === 'ai_request_budget_exhausted'
     && attempt?.reason === 'ai_request_budget_exhausted' && attempt.publicationConfirmed === true
     && preparationReport.publicationConfirmed === true;
@@ -354,7 +390,7 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
   if (inWindow) {
     if (attempt && current - Date.parse(attempt.finishedAt) > PREPARATION_ATTEMPT_MAX_AGE) add('operations_preparation_attempt_stale');
     if (quotaRetryAt && Date.parse(quotaRetryAt) <= current.getTime()) add('operations_preparation_retry_overdue');
-    if (DEFERRED_BUDGET_REASONS.has(attempt?.reason) && attempt.retryAfterAt
+    if ((DEFERRED_BUDGET_REASONS.has(attempt?.reason) || attempt?.reason === UTC_BUDGET_WAIT) && attempt.retryAfterAt
       && Date.parse(attempt.retryAfterAt) + PREPARATION_BUDGET_RETRY_GRACE < current.getTime()) add('operations_preparation_retry_overdue');
     if (preparationAt && (Date.parse(preparationAt) > current.getTime() || !quotaCooldown && current - Date.parse(preparationAt) > MAX_AGE))
       add('operations_preparation_stale');
@@ -376,14 +412,21 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
   let deliveryDay = null, due = [], dueValid = false;
   try { deliveryDay = checkedDeliveryDayStatus(dayStatus, current); } catch { add('operations_day_metrics_invalid'); }
   try { due = checkedDeliveryDueRows(dueRows, destination, current); dueValid = true; } catch { add('operations_due_queue_invalid'); }
-  let pacing = null, supplyCounts = null;
+  let pacing = null, supplyCounts = null, secondaryReserveCounts = null;
   if (pacingRow !== null) {
     pacing = inspectNewsDeliveryPacing({ row: pacingRow, destination, current, receipt: reservedPost, control });
     if (!pacing.valid) add('operations_pacing_invalid');
     if (pacingRow?.state && !reservedPost) add('operations_reserved_post_missing');
   }
   if (supplyCandidateCount !== null) {
-    try { supplyCounts = checkedSupply(supply, supplyCandidateCount, current); }
+    try {
+      const mainSupply = checkedSupply(supply, supplyCandidateCount, current);
+      if (reserveCandidateCount !== null) {
+        if (reserveCandidateCount > NATIVE_NEWS_RESERVE_MAX_ITEMS) fail('operations_supply_invalid');
+        secondaryReserveCounts = checkedSupply(reserveSupply, reserveCandidateCount, current);
+      }
+      supplyCounts = combineSupply(mainSupply, secondaryReserveCounts);
+    }
     catch { add('operations_supply_invalid'); }
   }
   const perDay = new Map(), records = profileValid ? profile.records : [];
@@ -528,7 +571,7 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
       lastRunAt: preparationAt, lastAttempt: attempt, quotaCooldown,
       retryAfterAt: quotaRetryAt || activeProviderStop?.retryAfterAt || budgetRetryAt,
       budgetDeferred, budgetDeferredReason: budgetDeferred ? preparationReport.stoppedReason : null,
-      inferenceBudget, reviewCache: preparationEnabled && ledgerValid ? reviewCacheCounts(ledger.reviewCache, day) : null,
+      inferenceBudget, utcInferenceBudget, reviewCache: preparationEnabled && ledgerValid ? reviewCacheCounts(ledger.reviewCache, day) : null,
       profileUpdatedAt: preparationEnabled ? safeTime(profile?.generatedAt) : null,
       ledgerUpdatedAt: preparationEnabled ? safeTime(ledger?.updatedAt) : null,
       publishedHistorical: preparationEnabled ? records.length : null, checkpointAccepted: ledgerValid ? ledger.accepted.length : null,
@@ -557,7 +600,8 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
         currentReservedPost: reservedAmbiguous, currentPublicCandidates: supplyCounts?.ambiguous ?? null },
       reserve: { status: reserveEmpty ? 'empty' : reserveShortfall ? 'shortfall' : supplyChecked ? 'covered' : 'not_evaluated',
         possibleRemainingSlots: possibleSlots, requiredReadyForMinimum: requiredReady, counts: supplyCounts,
-        scope: 'Exact latest states matching up to 24 currently eligible public revisions; this selected reserve excludes unseen older queue items and cannot guarantee future editorial supply.' },
+        secondaryCounts: secondaryReserveCounts,
+        scope: 'Exact latest states for up to 24 primary and 8 disjoint reserve revisions from the current reviewed feed. This bounded view excludes unseen older queue items, expired and unverified news.' },
       cadence: { status: cadenceDeficit ? 'deficit' : cadenceChecked || closedDayChecked ? 'within_tolerance' : 'not_evaluated',
         minimumFreshCreatesByNow: cadenceMinimum, graceIntervals: 1, intervalSeconds: NEWS_DELIVERY_MAX_INTERVAL_SECONDS,
         scope: 'Observed acknowledged delivery shortfall only; due reads do not establish whether future jobs or pending supply exist.' },
@@ -615,7 +659,7 @@ export async function checkNewsOperations({ env = process.env, fetchImpl = fetch
   const readFailures = values.flatMap((result, index) => result.status === 'rejected'
     || (index === 6 || index === 7 || index >= 9 && index < 15) && result.value?.error
     ? [READ_FAILURES[index === 16 ? 11 : index === 15 ? 10 : Math.min(index, 9)]] : []);
-  let reservedPost = null, supply = null, supplyCandidateCount = null;
+  let reservedPost = null, supply = null, supplyCandidateCount = null, reserveSupply = null, reserveCandidateCount = null;
   const pacingRow = get(16), pacing = inspectNewsDeliveryPacing({ row: pacingRow, destination, current, control: get(5)?.state });
   if (values[16].status === 'fulfilled' && pacing.valid && pacingRow?.state) {
     try { reservedPost = (await store.read(pacingRow.state.jobKey)).state; }
@@ -624,19 +668,27 @@ export async function checkNewsOperations({ env = process.env, fetchImpl = fetch
   let candidates = null;
   try {
     if (expectedHead === null || get(0)?.snapshot?.release === expectedHead)
-      candidates = await newsOperationsSupplyCandidates(get(0), destination, current);
+      candidates = await newsOperationsSupplyLanes(get(0), destination, current);
   } catch { /* The public proof failure is reported independently; it never authorizes a queue-supply lookup. */ }
   if (candidates !== null) {
-    supplyCandidateCount = candidates.length;
+    supplyCandidateCount = candidates.primary.length;
     try {
       const result = await client.rpc('literary_news_operations_supply', { p_destination_id: destination.id,
-        p_candidates: candidates, p_now: current.toISOString() });
+        p_candidates: candidates.primary, p_now: current.toISOString() });
       if (result.error) throw Error(); supply = result.data;
+      const secondary = candidates.reserve;
+      if (secondary.length) {
+        reserveCandidateCount = secondary.length;
+        const reserve = await client.rpc('literary_news_operations_supply', { p_destination_id: destination.id,
+          p_candidates: secondary, p_now: current.toISOString() });
+        if (reserve.error) throw Error();
+        reserveSupply = reserve.data;
+      }
     } catch { readFailures.push('operations_supply_read_failed'); }
   }
   return summarizeNewsOperations({ ...preparation, workers, current, destination, expectedHead, readFailures, pacingRow, reservedPost,
     publicReadFailure: values[0].status === 'rejected' ? values[0].reason : null,
-    supply, supplyCandidateCount, feed: get(0), profile: get(1), ledger: get(2), owner: get(3),
+    supply, supplyCandidateCount, reserveSupply, reserveCandidateCount, feed: get(0), profile: get(1), ledger: get(2), owner: get(3),
     preparationReport: get(4), preparationAttempt: get(15), control: get(5)?.state, dayStatus: rpc(6), dueRows: rpc(7), deliveryHeartbeat: get(8)?.state,
     recentDayStatuses: Array.from({ length: 6 }, (_, index) => ({
       at: new Date(current.getTime() - (index + 1) * 86400000).toISOString(), status: rpc(index + 9),

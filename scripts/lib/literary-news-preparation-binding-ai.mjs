@@ -1,5 +1,6 @@
 import {DAILY_NEWS_AI_CAPACITY_CODE,dailyNewsModelRequest,normalizeDailyNewsAiProviderCode,
   parseDailyNewsModelResult} from './literary-news-daily-automation.mjs';
+import {observeDailyNewsAiUsage} from './literary-news-utc-inference-budget.mjs';
 
 const fail=code=>{throw Error(code);};
 const safeError=error=>/^(?:daily_|ai_|provider_)[a-z0-9_]+$/.test(error?.message||'')?error.message:'daily_preparation_unavailable';
@@ -22,6 +23,7 @@ export function createPreparationBindingAi(binding,{deadline=Infinity,now=()=>Da
     const{model,input}=dailyNewsModelRequest(args);let timer;
     try{const result=await Promise.race([binding.run(model,input,{signal:AbortSignal.timeout(timeoutMs)}),new Promise((_,reject)=>{
       timer=setTimeout(()=>reject(Error('ai_request_timeout')),timeoutMs);})]);
+      observeDailyNewsAiUsage(result,args.observeUsage);
       const codes=[...(Array.isArray(result?.errors)?result.errors:[]),result?.error]
         .map(error=>normalizeDailyNewsAiProviderCode(error?.code));
       const status=checkedHttpStatus(result?.status);

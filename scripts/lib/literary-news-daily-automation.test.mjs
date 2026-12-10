@@ -5,6 +5,7 @@ import { DAILY_NEWS_PROFILE_KEY, DAILY_NEWS_LEDGER_KEY, DAILY_NEWS_WINDOW, DAILY
   dailyNewsDigest, dailyRecordHashPayload, makeDailyApprovedPayload, validateDailyApprovedPayload } from "./literary-news-daily-profile.mjs";
 import { LITERARY_NEWS_SOURCES } from "./literary-news-sources.mjs";
 import { referencedDraftFixture } from './literary-news-evidence.test-fixture.mjs';
+import { ensureUtcInferenceBudget } from './literary-news-utc-inference-budget.mjs';
 
 const current = new Date("2026-09-29T12:00:00Z"), accountId = "a".repeat(32), apiToken = "isolated-token";
 const sources = [{ id: "fixture", name: "Literary Fixture", url: "https://source.example/news/", language: "en",
@@ -39,6 +40,108 @@ function aiFixture({ mutateDraft, mutateReview, intercept } = {}) {
 function options(details, ai = aiFixture(), extra = {}) {
   return { intake: { schemaVersion: 2, contract: "literary-news-daily-intake-v2", details }, current, sources, ai, ...extra };
 }
+
+describe('durable UTC reservations alongside the unchanged Moscow budget', () => {
+  it('blocks the old 80+40 rollover and resumes only after provider midnight without resetting Moscow counters', async () => {
+    const at = new Date('2026-09-29T21:17:00Z'), previous = emptyDailyLedger(at);
+    previous.inferenceBudgets = [{ day: '2026-09-29', reservedCalls: 70, draftRequests: 40 },
+      { day: '2026-09-30', reservedCalls: 10, draftRequests: 5 }];
+    const blocked = aiFixture(), first = await runDailyNewsAutomation(options([detail(0, at)], blocked, { current: at, previous }));
+    expect(blocked.request).not.toHaveBeenCalled(); expect(previous).not.toHaveProperty('utcInferenceBudgets');
+    expect(first.report).toMatchObject({ stoppedReason: 'ai_utc_budget_exhausted', status: 'budget_deferred',
+      retryAfterAt: '2026-09-30T00:00:00.000Z', utcInferenceBudget: { reservedCalls: 80, remainingCalls: 0 } });
+    expect(first.state.providerStop).toBeNull();
+    const later = new Date('2026-09-30T00:17:00Z'), ai = aiFixture();
+    const resumed = await runDailyNewsAutomation(options([detail(0, later)], ai, { current: later, previous: first.state }));
+    expect(ai.requests.map(row => row.phase)).toEqual(['draft', 'review']);
+    expect(resumed.report.utcInferenceBudget).toMatchObject({ day: '2026-09-30', reservedCalls: 2 });
+    expect(resumed.state.inferenceBudgets.find(row => row.day === '2026-09-30')).toMatchObject({ reservedCalls: 12, draftRequests: 6 });
+    expect(resumed.state.utcInferenceBudgets.find(row => row.day === '2026-09-29').reservedCalls).toBe(80);
+  });
+  it('persists failed calls across restarts until the UTC cap, without manufacturing usage', async () => {
+    const at = new Date('2026-09-29T21:17:00Z'), previous = emptyDailyLedger(at);
+    previous.inferenceBudgets = [{ day: '2026-09-30', reservedCalls: 0, draftRequests: 0 }];
+    ensureUtcInferenceBudget(previous, at).reservedCalls = 78;
+    const ai = { request: vi.fn(async () => { throw Error('ai_request_timeout'); }) };
+    const first = await runDailyNewsAutomation(options([detail(0, at)], ai, { current: at, previous }));
+    const second = await runDailyNewsAutomation(options([detail(0, at)], ai, { current: at, previous: first.state }));
+    const third = await runDailyNewsAutomation(options([detail(0, at)], ai, { current: at, previous: second.state }));
+    expect(ai.request).toHaveBeenCalledTimes(2); expect(first.state.utcInferenceBudgets[0].reservedCalls).toBe(79);
+    expect(third.report.stoppedReason).toBe('ai_utc_budget_exhausted');
+    expect(third.report.utcInferenceBudget.usage).toEqual({ draft: { calls: 0, inputTokens: 0, outputTokens: 0 },
+      review: { calls: 0, inputTokens: 0, outputTokens: 0 } });
+    expect(third.report.reservedAiCallsToday).toBe(2);
+  });
+  it('checkpoints both sides of a midnight-crossing reservation before inference', async () => {
+    const at = new Date('2026-09-29T23:59:59Z'); let clock = at;
+    const checkpoints = [], ai = { request: vi.fn(async () => {
+      expect(checkpoints).toHaveLength(2);
+      expect(checkpoints[1].utcInferenceBudgets.map(row => [row.day, row.reservedCalls]))
+        .toEqual([['2026-09-29', 1], ['2026-09-30', 1]]);
+      throw Error('ai_request_timeout');
+    }) };
+    const result = await runDailyNewsAutomation(options([detail(0, at)], ai, { current: at, now: () => clock,
+      saveCheckpoint: state => { checkpoints.push(state); clock = new Date('2026-09-30T00:00:01Z'); } }));
+    expect(ai.request).toHaveBeenCalledOnce();
+    expect(checkpoints[0].utcInferenceBudgets).toHaveLength(1);
+    expect(result.report.utcInferenceBudget).toMatchObject({ day: '2026-09-30', reservedCalls: 1 });
+    expect(result.report.reservedAiCallsToday).toBe(1);
+  });
+  it('does not invoke AI when the second midnight reservation is unconfirmed', async () => {
+    const at = new Date('2026-09-29T23:59:59Z'); let clock = at, saves = 0;
+    const ai = aiFixture();
+    await expect(runDailyNewsAutomation(options([detail(0, at)], ai, { current: at, now: () => clock,
+      saveCheckpoint: () => { if (++saves === 2) throw Error('unconfirmed'); clock = new Date('2026-09-30T00:00:01Z'); } })))
+      .rejects.toThrow('daily_checkpoint_unconfirmed');
+    expect(ai.request).not.toHaveBeenCalled();
+  });
+  it('keeps the concrete UTC denial proof when its final checkpoint crosses midnight', async () => {
+    const at = new Date('2026-09-29T23:59:58Z'), blockedAt = new Date('2026-09-29T23:59:59Z'); let clock = blockedAt;
+    const previous = emptyDailyLedger(at); ensureUtcInferenceBudget(previous, at).reservedCalls = 80;
+    const ai = aiFixture(), result = await runDailyNewsAutomation(options([detail(0, at)], ai, {
+      current: at, now: () => clock, previous,
+      saveCheckpoint: () => { clock = new Date('2026-09-30T00:00:01Z'); },
+    }));
+    expect(ai.request).not.toHaveBeenCalled();
+    expect(result.report).toMatchObject({ status: 'budget_deferred', stoppedReason: 'ai_utc_budget_exhausted',
+      checkedAt: blockedAt.toISOString(), utcBudgetObservedAt: blockedAt.toISOString(),
+      retryAfterAt: '2026-09-30T00:00:00.000Z', utcInferenceBudget: { day: '2026-09-29', reservedCalls: 80 } });
+  });
+  it('attributes observed usage to each reserved phase while preserving plain draft/review proofs', async () => {
+    const ordinary = aiFixture(), plain = await runDailyNewsAutomation(options([detail(0)], ordinary));
+    const base = aiFixture(), ai = { request: async args => {
+      args.observeUsage(args.phase === 'draft' ? { inputTokens: 2100, outputTokens: 400 } : { inputTokens: 5200, outputTokens: 170 });
+      return base.request(args);
+    } };
+    const measured = await runDailyNewsAutomation(options([detail(0)], ai));
+    expect(measured.profile).toEqual(plain.profile);
+    expect(measured.state.reviewCache).toEqual(plain.state.reviewCache);
+    expect(measured.report.utcInferenceBudget.usage).toEqual({
+      draft: { calls: 1, inputTokens: 2100, outputTokens: 400 }, review: { calls: 1, inputTokens: 5200, outputTokens: 170 } });
+  });
+  it('retains optional observations on a rejected draft and never admits it', async () => {
+    const ai = { request: async args => {
+      args.observeUsage({ inputTokens: 2000, outputTokens: 100 });
+      return referencedDraftFixture({ ...draft(0), status: 'held', reason: 'uncertain' }, args.messages);
+    } };
+    const result = await runDailyNewsAutomation(options([detail(0)], ai));
+    expect(result.profile.records).toEqual([]);
+    expect(result.report.held).toMatchObject([{ reason: 'daily_model_held' }]);
+    expect(result.report.utcInferenceBudget).toMatchObject({ reservedCalls: 1,
+      usage: { draft: { calls: 1, inputTokens: 2000, outputTokens: 100 }, review: { calls: 0 } } });
+  });
+  it('retains true quota cooldown across the Moscow reset and reserves the failed call', async () => {
+    const at = new Date('2026-09-29T20:59:00Z'), ai = { request: vi.fn(async () => {
+      throw Object.assign(Error('ai_quota_exceeded'), { providerCode: 3036, httpStatus: 429 });
+    }) };
+    const first = await runDailyNewsAutomation(options([detail(0, at)], ai, { current: at }));
+    const after = new Date('2026-09-29T21:17:00Z');
+    const second = await runDailyNewsAutomation(options([detail(0, after)], ai, { current: after, previous: first.state }));
+    expect(ai.request).toHaveBeenCalledOnce(); expect(second.report.stoppedReason).toBe('provider_cooldown');
+    expect(second.report.utcInferenceBudget.reservedCalls).toBe(1);
+    expect(second.state.providerStop).toMatchObject({ reason: 'ai_quota_exceeded', retryAfterAt: '2026-09-30T00:00:00.000Z' });
+  });
+});
 
 describe("bounded annual grounded daily news automation (no live provider or publication)", () => {
   it('holds excluded source topics without spending quota and checks draft scope before independent review', async () => {
