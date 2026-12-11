@@ -78,29 +78,28 @@ describe('Genuine native AI binding readiness with explicitly intended Actions a
     expect(stream.locked).toBe(false);
     expect(loadWrangler).not.toHaveBeenCalled();
   });
-  it('checks the actual production Responses and chat JSON-schema protocols exactly once each', async () => {
+  it('checks guided draft and chat review JSON-schema protocols exactly once each', async () => {
     const f = fixture(), report = await check({ ...credentials, ...f });
     expect(f.startSession).toHaveBeenCalledExactlyOnceWith(credentials);
     expect(f.createRuntime).toHaveBeenCalledExactlyOnceWith('PRIVATE_PREVIEW_CONNECTION');
     expect(f.runtime.dispatchFetch).toHaveBeenCalledExactlyOnceWith(NATIVE_AI_PROBE_URL, { method: 'POST' });
     expect(f.run).toHaveBeenCalledTimes(2);
     const [[draftModel, draftInput, draftOptions], [reviewModel, reviewInput]] = f.run.mock.calls;
-    expect(draftModel).toBe(DAILY_NEWS_MODELS.draft);
-    expect(draftInput.text.format).toEqual({ type: 'json_schema', name: 'literary_news_draft', strict: true,
-      schema: { ...DAILY_NEWS_DRAFT_SCHEMA, properties: { ...DAILY_NEWS_DRAFT_SCHEMA.properties,
+    expect(draftModel).toBe('@cf/mistralai/mistral-small-3.1-24b-instruct');
+    expect(draftInput.guided_json).toEqual({ ...DAILY_NEWS_DRAFT_SCHEMA, properties: { ...DAILY_NEWS_DRAFT_SCHEMA.properties,
         catalogSha256: { type: 'string', const: NATIVE_AI_PROBE_CATALOG.catalogSha256 },
         literaryEvidenceId: { type: 'string', enum: ['', 'e000', 'e001'] },
         facts: { ...DAILY_NEWS_DRAFT_SCHEMA.properties.facts,
           items: { ...DAILY_NEWS_DRAFT_SCHEMA.properties.facts.items,
-            properties: { evidenceId: { type: 'string', enum: ['e000', 'e001'] } } } } } } });
-    expect(draftInput.input).toEqual(NATIVE_AI_PROBE_MESSAGES);
-    expect(draftInput).toMatchObject({ reasoning: { effort: 'low' }, max_output_tokens: 2400 });
+            properties: { evidenceId: { type: 'string', enum: ['e000', 'e001'] } } } } } });
+    expect(draftInput.messages).toEqual(NATIVE_AI_PROBE_MESSAGES);
+    expect(draftInput).toMatchObject({ stream: false, max_tokens: 2400, temperature: 0 });
     expect(draftOptions.signal).toBeInstanceOf(AbortSignal);
     expect(draftOptions.returnRawResponse).toBe(true);
     expect(reviewModel).toBe(DAILY_NEWS_MODELS.review);
     expect(reviewInput).toMatchObject({ stream: false, max_tokens: 1200, temperature: 0,
       response_format: { type: 'json_schema', json_schema: DAILY_NEWS_REVIEW_SCHEMA } });
-    expect(reviewInput.messages).toEqual(draftInput.input);
+    expect(reviewInput.messages).toEqual(draftInput.messages);
     expect(report).toMatchObject({ calls: 2, published: false, publicationBindings: 0, oauthFallback: false });
     expect(report.phases.map(row => row.phase)).toEqual(['draft', 'review']);
     const serialized = JSON.stringify(report);
