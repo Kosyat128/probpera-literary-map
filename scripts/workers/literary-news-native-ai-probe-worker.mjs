@@ -8,7 +8,11 @@ function probeNumber(value, min, max) {
 }
 
 async function rawProbeBinding(binding, diagnostics, model, input, options) {
-  const result = await binding.run(model, input, { ...options, returnRawResponse: true });
+  const nativeInput = model === '@cf/openai/gpt-oss-120b'
+    ? { messages: input.input, stream: false, max_tokens: input.max_output_tokens,
+      response_format: { type: 'json_schema', json_schema: input.text.format.schema } }
+    : input;
+  const result = await binding.run(model, nativeInput, { ...options, returnRawResponse: true });
   if (!(result instanceof Response)) return result;
   diagnostics.upstreamStatus = result.status;
   const reader = result.body?.getReader();
