@@ -1,6 +1,8 @@
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { NATIVE_AI_PROBE_URL, nativeAiProbeReport,
-  matchesNativeAiProbeFixture } from './lib/literary-news-native-ai-probe-fixture.mjs';
+  matchesNativeAiProbeFixture, NATIVE_AI_PROBE_MESSAGES, NATIVE_AI_PROBE_DRAFT,
+  NATIVE_AI_PROBE_REVIEW } from './lib/literary-news-native-ai-probe-fixture.mjs';
+import { createDailyWorkersAiClient, dailyNewsModelRequest } from './lib/literary-news-daily-automation.mjs';
 
 const fail = code => { throw Error(code); };
 export async function buildNativeAiProbeWorker() {
@@ -147,9 +149,35 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // The only credential source is the explicitly configured Actions environment.
     if (process.env.GITHUB_ACTIONS !== 'true') fail('native_ai_probe_github_actions_required');
     process.env.WRANGLER_LOG = 'none';
-    const report = await checkNativeNewsAiBinding({ accountId: process.env.CLOUDFLARE_ACCOUNT_ID,
-      apiToken: process.env.CLOUDFLARE_API_TOKEN });
-    console.log(JSON.stringify(report));
+    const accountId = process.env.CLOUDFLARE_ACCOUNT_ID, apiToken = process.env.CLOUDFLARE_API_TOKEN;
+    const capture = {};
+    const client = createDailyWorkersAiClient({accountId, apiToken, maxCalls:2,
+      fetchImpl: async (target, options) => {
+        const url = new URL(target);
+        const body = JSON.parse(options.body);
+        if (url.pathname.endsWith('/@cf/openai/gpt-oss-120b')) {
+          url.pathname = `/client/v4/accounts/${accountId}/ai/v1/responses`;
+          const {model} = dailyNewsModelRequest({phase:'draft',messages:NATIVE_AI_PROBE_MESSAGES});
+          options = {...options,body:JSON.stringify({...body,model,stream:false})};
+        }
+        const response = await fetch(url,options);
+        capture.status = response.status;
+        if (!response.ok) {
+          try { const json = await response.clone().json(), code = json.internalCode ?? json.errors?.[0]?.code;
+            if (Number.isInteger(code) && code >= 1 && code <= 10000000) capture.code=code; } catch {}
+        }
+        return response;
+      }});
+    for (const [phase, expected] of [['draft',NATIVE_AI_PROBE_DRAFT],['review',NATIVE_AI_PROBE_REVIEW]]) {
+      try {
+        const result = await client.request({phase,messages:structuredClone(NATIVE_AI_PROBE_MESSAGES)});
+        if (!matchesNativeAiProbeFixture(result,expected)) fail('native_ai_probe_fixture_unconfirmed');
+      } catch (error) {
+        throw Object.assign(Error(/^(?:native_ai_probe_|ai_|daily_)[a-z0-9_]+$/.test(error?.message || '') ? error.message : 'native_ai_probe_failed'),
+          {stage:phase,upstreamStatus:capture.status,upstreamCode:capture.code});
+      }
+    }
+    console.log(JSON.stringify({transport:'account-rest',calls:2,protocolConfirmed:true,published:false}));
   } catch (error) {
     console.error(JSON.stringify({code: error.message, stage: error.stage || 'configuration',
       ...(error.upstreamStatus !== undefined ? {upstreamStatus: error.upstreamStatus} : {}),
