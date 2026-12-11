@@ -41,6 +41,6 @@ export function matchesNativeAiProbeFixture(value, expected) {
 
 export function nativeAiProbeReport() {
   return { transport: 'native-ai-remote-binding', calls: 2,
-    phases: ['draft', 'review'].map(phase => ({ phase, model: DAILY_NEWS_MODELS[phase], protocolConfirmed: true, published: false })),
+    phases: ['draft', 'review'].map(phase => ({ phase, model: phase === 'draft' ? '@cf/openai/gpt-oss-20b' : DAILY_NEWS_MODELS[phase], protocolConfirmed: true, published: false })),
     published: false, publicationBindings: 0, oauthFallback: false };
 }

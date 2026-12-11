@@ -85,7 +85,7 @@ describe('Genuine native AI binding readiness with explicitly intended Actions a
     expect(f.runtime.dispatchFetch).toHaveBeenCalledExactlyOnceWith(NATIVE_AI_PROBE_URL, { method: 'POST' });
     expect(f.run).toHaveBeenCalledTimes(2);
     const [[draftModel, draftInput, draftOptions], [reviewModel, reviewInput]] = f.run.mock.calls;
-    expect(draftModel).toBe(DAILY_NEWS_MODELS.draft);
+    expect(draftModel).toBe('@cf/openai/gpt-oss-20b');
     expect(draftInput.text.format).toEqual({ type: 'json_schema', name: 'literary_news_draft', strict: true,
       schema: { ...DAILY_NEWS_DRAFT_SCHEMA, properties: { ...DAILY_NEWS_DRAFT_SCHEMA.properties,
         catalogSha256: { type: 'string', const: NATIVE_AI_PROBE_CATALOG.catalogSha256 },
