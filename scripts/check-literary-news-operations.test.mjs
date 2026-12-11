@@ -110,6 +110,56 @@ async function deferredBudgetInput({ phase = 'draft', reservedCalls = 30, draftR
 }
 
 describe('bounded read-only news operations projection', () => {
+  it.each([['ai_http_403', 5035, 'InferenceUpstreamError'], ['ai_http_400', 5007, 'AiInternalError'],
+    ['ai_http_524', undefined, 'Error'], ['ai_request_timeout', undefined, 'TimeoutError'],
+    ['daily_preparation_unavailable', undefined, 'TypeError']])(
+    'shows only scrubbed diagnostics for the current matching %s failure', async (reason, code, errorClass) => {
+      const value = await input();
+      Object.assign(value.preparationReport, { status: 'provider_degraded', stoppedReason: reason,
+        providerDiagnosticCode: code, providerErrorClass: errorClass, rawProviderBody: privateMarker });
+      value.preparationAttempt = completedPreparationAttempt(current.toISOString(), { status: 'provider_degraded', reason });
+      const report = await summarizeNewsOperations(value);
+      expect(report.preparation).toMatchObject({ providerDiagnosticCode: code ?? null, providerErrorClass: errorClass,
+        providerCode: null, providerStop: reason });
+      expect(report.failures).toContain('operations_preparation_degraded');
+      expect(JSON.stringify(report)).not.toContain(privateMarker);
+      expect(report.readonly).toBe(true); expect(report.externalWrites).toBe(0);
+    });
+  it.each(['new_success', 'mismatched_reason', 'outside_attempt', 'future_report', 'stale_report',
+    'invalid_attempt', 'report_read_failed', 'attempt_read_failed', 'disabled', 'invalid_schema', 'healthy_report'])(
+    'does not present obsolete or unconfirmed provider diagnostics after %s', async boundary => {
+      const value = await input();
+      Object.assign(value.preparationReport, { status: 'provider_degraded', stoppedReason: 'ai_http_403',
+        providerDiagnosticCode: 5035, providerErrorClass: 'InferenceUpstreamError' });
+      value.preparationAttempt = completedPreparationAttempt(current.toISOString(), { status: 'provider_degraded', reason: 'ai_http_403' });
+      if (boundary === 'new_success') value.preparationAttempt = completedPreparationAttempt(current.toISOString());
+      if (boundary === 'mismatched_reason') value.preparationAttempt.reason = 'ai_request_timeout';
+      if (boundary === 'outside_attempt') value.preparationReport.checkedAt = '2026-10-01T09:59:59Z';
+      if (boundary === 'future_report') value.preparationReport.checkedAt = '2026-10-01T10:00:01Z';
+      if (boundary === 'stale_report') {
+        value.preparationReport.checkedAt = '2026-10-01T08:29:59Z';
+        value.preparationAttempt = completedPreparationAttempt(value.preparationReport.checkedAt,
+          { status: 'provider_degraded', reason: 'ai_http_403' });
+      }
+      if (boundary === 'invalid_attempt') value.preparationAttempt.finishedAt = privateMarker;
+      if (boundary === 'report_read_failed') value.readFailures = ['operations_preparation_report_read_failed'];
+      if (boundary === 'attempt_read_failed') value.readFailures = ['operations_preparation_attempt_read_failed'];
+      if (boundary === 'disabled') disablePreparation(value);
+      if (boundary === 'invalid_schema') value.preparationReport.schemaVersion = 2;
+      if (boundary === 'healthy_report') value.preparationReport.status = 'supply_degraded';
+      const report = await summarizeNewsOperations(value);
+      expect(report.preparation).toMatchObject({ providerDiagnosticCode: null, providerErrorClass: null });
+      expect(JSON.stringify(report)).not.toContain(privateMarker);
+    });
+  it('keeps old reports compatible and never copies arbitrary diagnostic fields', async () => {
+    const value = await input();
+    expect((await summarizeNewsOperations(value)).preparation).toMatchObject({ providerDiagnosticCode: null, providerErrorClass: null });
+    Object.assign(value.preparationReport, { status: 'provider_degraded', stoppedReason: 'ai_http_400',
+      providerDiagnosticCode: 9999, providerErrorClass: privateMarker, message: privateMarker });
+    const report = await summarizeNewsOperations(value);
+    expect(report.preparation).toMatchObject({ providerDiagnosticCode: null, providerErrorClass: 'unknown' });
+    expect(JSON.stringify(report)).not.toContain(privateMarker);
+  });
   it.each([
     { status: 503, reader: 'queue_full', expected: { httpStatus: 503, readerStatus: 'queue_full' } },
     { status: 504, reader: 'wait_expired', expected: { httpStatus: 504, readerStatus: 'wait_expired' } },

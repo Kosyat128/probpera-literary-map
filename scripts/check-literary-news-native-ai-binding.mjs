@@ -88,10 +88,13 @@ async function readProbeReport(response) {
   let value;
   try { value = JSON.parse(text); } catch { fail('native_ai_probe_report_unconfirmed'); }
   if (!response.ok) {
-    if (value && Object.keys(value).length === 2 && typeof value.code === 'string'
+    if (value && Object.keys(value).every(key => ['code', 'stage', 'upstreamStatus', 'upstreamCode'].includes(key))
+      && (value.upstreamStatus === undefined || Number.isInteger(value.upstreamStatus) && value.upstreamStatus >= 100 && value.upstreamStatus <= 599)
+      && (value.upstreamCode === undefined || Number.isInteger(value.upstreamCode) && value.upstreamCode >= 1 && value.upstreamCode <= 10000000)
+      && typeof value.code === 'string'
       && /^(?:native_ai_probe_|ai_|daily_)[a-z0-9_]+$/.test(value.code)
       && ['configuration', 'draft', 'review'].includes(value.stage)) {
-      throw Object.assign(Error(value.code), { stage: value.stage });
+      throw Object.assign(Error(value.code), { stage: value.stage, httpStatus: value.upstreamStatus, code: value.upstreamCode });
     }
     fail('native_ai_probe_report_unconfirmed');
   }

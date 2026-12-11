@@ -5,6 +5,7 @@ import { checkedUtcInferenceBudgets, copyUtcInferenceBudgets, ensureUtcInference
   mergeUtcInferenceBudgets, utcInferenceBudgetStatus, observeDailyNewsAiUsage,
   addUtcInferenceUsage, DAILY_NEWS_UTC_CALL_LIMIT } from './literary-news-utc-inference-budget.mjs';
 import { compactLiteraryNewsReviewContext, LITERARY_NEWS_REVIEW_CONTEXT_INSTRUCTION } from './literary-news-review-context-compact.mjs';
+import { checkedNewsAiDiagnostics } from './literary-news-ai-provider-diagnostics.mjs';
 import { NEWS_PREPARATION_SLOT_MS } from './literary-news-preparation-slots.mjs';
 import { DAILY_NEWS_DRAFT_PROTOCOL, DAILY_NEWS_DRAFT_DETAIL_REASONS, dailyDraftFailure } from './literary-news-draft-diagnostics.mjs';
 import { createLiteralEvidenceCatalog, decodeLiteralEvidenceDraft } from './literary-news-literal-evidence.mjs';
@@ -467,7 +468,7 @@ export async function runDailyNewsAutomation({ intake, previous = null, ai, revi
     state.intakeHistory = mergeDailyIntakeHistory(current, state.intakeHistory, intake.intakeHistory);
   const day = dailyNewsDay(current), withinWindow = day >= DAILY_NEWS_WINDOW.start && day < DAILY_NEWS_WINDOW.endExclusive;
   const held = [], media = []; let calls = 0, newlyAccepted = 0, stoppedReason = null, providerHttpStatus = null;
-  let providerCode = null, utcBudgetBlockedAt = null;
+  let providerCode = null, utcBudgetBlockedAt = null, providerDiagnostics = {};
   const inferenceNow = () => { const observed = now();
     return Number.isFinite(observed?.getTime?.()) && observed > current ? observed : current; };
   ensureUtcInferenceBudget(state, current);
@@ -592,7 +593,9 @@ export async function runDailyNewsAutomation({ intake, previous = null, ai, revi
       try { media.push({ newsId: record.id, ...await photoReadiness(record, detail) }); }
       catch { media.push({ newsId: record.id, status: "photo_held", reason: "media_verification_unavailable" }); }
     } catch (error) {
-      stoppedReason = safeError(error); providerHttpStatus = error?.httpStatus ?? null;
+      stoppedReason = safeError(error);
+      providerHttpStatus = Number.isInteger(error?.httpStatus) && error.httpStatus >= 100 && error.httpStatus <= 599 ? error.httpStatus : null;
+      providerDiagnostics = checkedNewsAiDiagnostics(error);
       if (stoppedReason === "daily_checkpoint_unconfirmed") throw error;
       if (["ai_quota_exceeded", "ai_http_429"].includes(stoppedReason)) {
         // The editorial evaluation time stays frozen. The provider can refuse
@@ -625,7 +628,7 @@ export async function runDailyNewsAutomation({ intake, previous = null, ai, revi
     checkedAt: utcBudgetBlockedAt?.toISOString() ?? (stoppedReason === "ai_quota_exceeded" && providerObservedAt ? providerObservedAt : current.toISOString()), day, window: DAILY_NEWS_WINDOW,
     status: !withinWindow ? "outside_admission_window" : budgetDeferred ? "budget_deferred"
       : stoppedReason ? "provider_degraded" : minimumDeficit ? "supply_degraded" : "target_met",
-    stoppedReason, providerHttpStatus, ...(providerCode !== null ? { providerCode } : {}),
+    stoppedReason, providerHttpStatus, ...(providerCode !== null ? { providerCode } : {}), ...providerDiagnostics,
     ...(providerObservedAt ? { providerObservedAt } : {}),
     ...(utcBudgetBlockedAt ? { utcBudgetObservedAt: utcBudgetBlockedAt.toISOString() } : {}),
     newlyAccepted, admittedToday, minimum: DAILY_NEWS_LIMITS.minimum, maximum: DAILY_NEWS_LIMITS.maximum,

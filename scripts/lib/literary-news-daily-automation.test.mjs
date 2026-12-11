@@ -144,6 +144,39 @@ describe('durable UTC reservations alongside the unchanged Moscow budget', () =>
 });
 
 describe("bounded annual grounded daily news automation (no live provider or publication)", () => {
+  it.each(['draft', 'review'])('reports scrubbed provider diagnostics from %s without changing ledger or quota policy', async failingPhase => {
+    const marker = 'PRIVATE_PROVIDER_URL_TOKEN_AND_PROMPT';
+    const ai = aiFixture({ intercept: ({ phase }) => {
+      if (phase === failingPhase) throw Object.assign(Error('ai_http_403'), { httpStatus: 403,
+        providerDiagnosticCode: 5035, providerErrorClass: 'InferenceUpstreamError', cause: marker, body: marker, stack: marker });
+    } });
+    const checkpoints = [];
+    const result = await runDailyNewsAutomation(options([detail(0)], ai, { saveCheckpoint: state => checkpoints.push(state) }));
+    expect(result.report).toMatchObject({ status: 'provider_degraded', stoppedReason: 'ai_http_403', providerHttpStatus: 403,
+      providerDiagnosticCode: 5035, providerErrorClass: 'InferenceUpstreamError', retryAfterAt: null, newlyAccepted: 0 });
+    expect(result.report).not.toHaveProperty('providerCode');
+    expect(result.state.providerStop).toBeNull();
+    expect(result.state.inferenceBudgets[0]).toMatchObject({ reservedCalls: failingPhase === 'draft' ? 1 : 2, draftRequests: 1 });
+    expect(result.state.utcInferenceBudgets[0].reservedCalls).toBe(failingPhase === 'draft' ? 1 : 2);
+    expect(result.state.reviewCache).toHaveLength(failingPhase === 'draft' ? 0 : 1);
+    if (failingPhase === 'review') expect(result.state.reviewCache[0].status).toBe('draft');
+    expect(JSON.stringify(result)).not.toContain(marker);
+    expect(JSON.stringify(checkpoints)).not.toMatch(/providerDiagnosticCode|providerErrorClass/);
+  });
+  it('drops unknown diagnostic payloads and clears report-only fields on the next successful run', async () => {
+    const marker = 'PRIVATE_PROVIDER_URL_TOKEN_AND_PROMPT';
+    const ai = aiFixture({ intercept: () => { throw Object.assign(Error('daily_preparation_unavailable'), {
+      providerDiagnosticCode: marker, providerErrorClass: marker, httpStatus: marker, providerDetails: marker }); } });
+    const failed = await runDailyNewsAutomation(options([detail(0)], ai));
+    expect(failed.report).toMatchObject({ providerErrorClass: 'unknown', providerHttpStatus: null });
+    expect(failed.report).not.toHaveProperty('providerDiagnosticCode');
+    expect(JSON.stringify(failed)).not.toContain(marker);
+    const resumed = await runDailyNewsAutomation(options([detail(0)], aiFixture(), { previous: failed.state }));
+    expect(resumed.report.newlyAccepted).toBe(1);
+    expect(resumed.report).not.toHaveProperty('providerDiagnosticCode');
+    expect(resumed.report).not.toHaveProperty('providerErrorClass');
+    expect(resumed.state.inferenceBudgets[0].reservedCalls).toBe(3);
+  });
   it('holds excluded source topics without spending quota and checks draft scope before independent review', async () => {
     const excluded = detail(1);
     excluded.evidence.headline = 'A Ukrainian literary festival in Kyiv';

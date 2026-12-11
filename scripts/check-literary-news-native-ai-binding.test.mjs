@@ -96,6 +96,7 @@ describe('Genuine native AI binding readiness with explicitly intended Actions a
     expect(draftInput.input).toEqual(NATIVE_AI_PROBE_MESSAGES);
     expect(draftInput).toMatchObject({ reasoning: { effort: 'low' }, max_output_tokens: 2400 });
     expect(draftOptions.signal).toBeInstanceOf(AbortSignal);
+    expect(draftOptions.returnRawResponse).toBe(true);
     expect(reviewModel).toBe(DAILY_NEWS_MODELS.review);
     expect(reviewInput).toMatchObject({ stream: false, max_tokens: 1200, temperature: 0,
       response_format: { type: 'json_schema', json_schema: DAILY_NEWS_REVIEW_SCHEMA } });
@@ -152,6 +153,23 @@ describe('Genuine native AI binding readiness with explicitly intended Actions a
     const f = fixture(); f.run.mockReset().mockResolvedValue({ errors: [{ code: 4006 }] });
     await expect(check({ ...credentials, ...f })).rejects.toThrow('ai_quota_exceeded');
     expect(f.run).toHaveBeenCalledTimes(1); expect(f.runtime.dispose).toHaveBeenCalledTimes(1);
+  });
+  it('passes safe raw upstream diagnostics without the provider message', async () => {
+    const f = fixture();
+    f.run.mockReset().mockResolvedValue(Response.json({
+      internalCode: 5035, description: 'PRIVATE_PROVIDER_TEXT',
+    }, { status: 403 }));
+    await expect(check({ ...credentials, ...f })).rejects.toMatchObject({
+      stage: 'draft', upstreamStatus: 403, upstreamCode: 5035,
+    });
+    expect(f.run).toHaveBeenCalledTimes(1);
+    expect(f.runtime.dispose).toHaveBeenCalledTimes(1);
+  });
+  it('accepts raw successful binding results for both unchanged protocols', async () => {
+    const f = fixture();
+    f.run.mockReset().mockResolvedValueOnce(Response.json({ response: JSON.stringify(held) }))
+      .mockResolvedValueOnce(Response.json({ response: JSON.stringify(rejected) }));
+    await expect(check({ ...credentials, ...f })).resolves.toEqual(nativeAiProbeReport());
   });
   it('sanitizes remote errors and disposes the started session if runtime initialization fails', async () => {
     const f = fixture(); f.createRuntime.mockRejectedValue(Error('PRIVATE_PREVIEW_CONNECTION INTENDED_GITHUB_TOKEN_NOT_A_REAL_SECRET'));
