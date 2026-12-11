@@ -16,6 +16,7 @@ import { NEWS_DELIVERY_MAX_INTERVAL_SECONDS, inspectNewsDeliveryPacing, newsDeli
 import { currentNativeNewsDueRows, selectNativeNewsAdmissionLanes, NATIVE_NEWS_RESERVE_MAX_ITEMS } from './lib/literary-news-native-admissions.mjs';
 import { dailyInferenceBudgetGate } from './lib/literary-news-inference-budget.mjs';
 import { utcInferenceBudgetStatus } from './lib/literary-news-utc-inference-budget.mjs';
+import { checkedNewsAiDiagnostics } from './lib/literary-news-ai-provider-diagnostics.mjs';
 import { DAILY_NEWS_DRAFT_DETAIL_REASONS, DAILY_NEWS_DRAFT_PROTOCOLS } from './lib/literary-news-draft-diagnostics.mjs';
 import { trustedSupabaseOrigin } from './lib/trusted-server-url.mjs';
 import { canonicalUrl, validTimestamp } from './lib/literary-news-reviewed.mjs';
@@ -120,8 +121,10 @@ function checkedPreparationAttempt(value, current) {
     || value.retryAfterAt !== null && !safeTime(value.retryAfterAt)) fail('operations_preparation_attempt_invalid');
   const reasons = ['ai_quota_exceeded', 'ai_http_429', 'ai_request_budget_exhausted', 'ai_daily_budget_exhausted',
     'ai_daily_candidate_budget_exhausted', ...DEFERRED_BUDGET_REASONS, UTC_BUDGET_WAIT, 'provider_cooldown', 'ai_request_unavailable', 'ai_response_incomplete',
-    'ai_response_json_invalid', 'daily_checkpoint_unconfirmed', 'daily_provider_unavailable'];
-  const reason = value.reason === null ? null : reasons.includes(value.reason) ? value.reason : 'operations_check_failed';
+    'ai_response_json_invalid', 'ai_request_timeout', 'ai_request_aborted', 'ai_execution_deadline',
+    'daily_checkpoint_unconfirmed', 'daily_provider_unavailable', 'daily_preparation_unavailable'];
+  const reason = value.reason === null ? null : reasons.includes(value.reason) || /^ai_http_[45]\d{2}$/u.test(value.reason)
+    ? value.reason : 'operations_check_failed';
   return { startedAt: value.startedAt, finishedAt: value.finishedAt, status: value.status, reason,
     publicationConfirmed: value.publicationConfirmed, retryAfterAt: value.retryAfterAt };
 }
@@ -306,6 +309,19 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
     try { attempt = checkedPreparationAttempt(preparationAttempt, current); }
     catch { add('operations_preparation_attempt_invalid'); }
   }
+  // Diagnostics cannot establish health, extend a cooldown or survive a later
+  // successful attempt. Only the matching fresh completed attempt can confirm
+  // a new report; old deployments without attempt records retain compatibility.
+  const diagnosticReportCurrent = preparationEnabled && preparationReport?.schemaVersion === 1
+    && preparationReport.status === 'provider_degraded' && preparationAt
+    && Date.parse(preparationAt) <= current.getTime() && current - Date.parse(preparationAt) <= PREPARATION_ATTEMPT_MAX_AGE
+    && typeof preparationReport.stoppedReason === 'string' && safeCode(preparationReport.stoppedReason) !== 'operations_check_failed'
+    && !failures.some(code => ['operations_preparation_report_read_failed', 'operations_preparation_attempt_read_failed',
+      'operations_preparation_attempt_invalid'].includes(code))
+    && (preparationAttempt === null || attempt?.status === 'provider_degraded'
+      && attempt.reason === preparationReport.stoppedReason
+      && Date.parse(attempt.startedAt) <= Date.parse(preparationAt) && Date.parse(preparationAt) <= Date.parse(attempt.finishedAt));
+  const providerDiagnostics = diagnosticReportCurrent ? checkedNewsAiDiagnostics(preparationReport) : {};
   const nextUtcDay = attempt ? new Date(Date.parse(new Date(attempt.finishedAt).toISOString().slice(0, 10) + 'T00:00:00Z') + 86400000).toISOString() : null;
   const quotaRetryAt = attempt?.reason === 'ai_quota_exceeded'
     && ['provider_quota_cooldown', 'provider_degraded'].includes(attempt.status)
@@ -586,6 +602,8 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
       deterministicDraftDiagnostics: draftDiagnostics(deterministicHeld),
       providerCode: preparationEnabled && [3036, 4006, 402, 3040].includes(activeProviderStop?.providerCode)
         ? activeProviderStop.providerCode : null,
+      providerDiagnosticCode: providerDiagnostics.providerDiagnosticCode ?? null,
+      providerErrorClass: providerDiagnostics.providerErrorClass ?? null,
       providerStop: preparationEnabled ? activeProviderStop?.reason || (quotaCooldown ? 'ai_quota_exceeded' : budgetDeferred ? null
         : preparationReport?.stoppedReason ? safeCode(preparationReport.stoppedReason) : null)
         : preparationBlockReason === 'ai_quota_exceeded' ? 'ai_quota_exceeded' : null,

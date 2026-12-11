@@ -17284,5 +17284,101 @@
     "verification": "confirmed",
     "region": "europe",
     "eventKey": "moscow-book-chart:2026-11-30:2026-12-06"
+  },
+  {
+    "id": "livelib-readers-choice-2026-winners-ast-20261210",
+    "category": "awards",
+    "kind": "news",
+    "eventDate": "2026-12-10",
+    "publishedAt": "2026-12-10T18:30:00+03:00",
+    "verifiedAt": "2026-12-11T09:31:49Z",
+    "title": {
+      "ru": "Названы победители премии «Выбор читателей - 2026»",
+      "en": "2026 Readers’ Choice prize winners announced"
+    },
+    "summary": {
+      "ru": "АСТ сообщило об итогах читательского голосования на «Лайвлибе» в 22 номинациях. «Ртуть» Калли Харт победила в зарубежном фэнтези, а «Проект „Аве Мария“» Энди Вейера получил награду в номинации «Звезда экрана».",
+      "en": "AST reported the results of LiveLib’s reader vote across 22 categories. Callie Hart’s Quicksilver won international fantasy, while Andy Weir’s Project Hail Mary won the Screen Star category."
+    },
+    "source": {
+      "name": "АСТ",
+      "url": "https://ast.ru/news/obyavili-pobediteley-premii-vybor-chitateley-2026/",
+      "language": "ru"
+    },
+    "verification": "confirmed",
+    "region": "europe",
+    "eventKey": "livelib:readers-choice:2026:winners"
+  },
+  {
+    "id": "haunting-adeline-russian-release-plan-ast-20261210",
+    "category": "adaptations",
+    "kind": "news",
+    "eventDate": "2026-12-10",
+    "publishedAt": "2026-12-10T19:10:00+03:00",
+    "verifiedAt": "2026-12-11T09:31:49Z",
+    "title": {
+      "ru": "Экранизацию «Преследуя Аделин» планируют выпустить в России в 2027 году",
+      "en": "Haunting Adeline adaptation planned for Russian release in 2027"
+    },
+    "summary": {
+      "ru": "По сообщению АСТ, Capella Film включила психологический триллер по роману Х. Д. Карлтон в линейку 2027 года. Издатель сообщает, что съёмки начались и автор участвует в разработке фильма; точная дата премьеры пока не названа.",
+      "en": "According to AST, Capella Film included the psychological thriller based on H. D. Carlton’s novel in its 2027 slate. The publisher reports that filming has begun and the author is involved in development; no exact premiere date has been announced."
+    },
+    "source": {
+      "name": "АСТ",
+      "url": "https://ast.ru/news/film-presleduya-adelin-vyydet-v-rossiyskom-prokate/",
+      "language": "ru"
+    },
+    "verification": "confirmed",
+    "region": "europe",
+    "eventKey": "haunting-adeline:film:russian-distribution-2027:announcement"
+  },
+  {
+    "id": "harpercollins-lisa-ray-poetry-announcement-20261210",
+    "category": "publishing",
+    "kind": "news",
+    "eventDate": "2026-12-10",
+    "publishedAt": "2026-12-10T06:27:38Z",
+    "verifiedAt": "2026-12-11T09:31:49Z",
+    "title": {
+      "ru": "HarperCollins India анонсировало поэтический сборник Лизы Рэй",
+      "en": "HarperCollins India announces Lisa Ray’s poetry collection"
+    },
+    "summary": {
+      "ru": "Издательство представило сборник It’s Mine but You Can Have It Лизы Рэй. Редактором книги выступила поэтесса Сампурна Чаттерджи.",
+      "en": "The publisher introduced Lisa Ray’s collection It’s Mine but You Can Have It. Poet Sampurna Chatterji edited the collection."
+    },
+    "source": {
+      "name": "HarperCollins India",
+      "url": "https://harpercollins.co.in/press-release/its-mine-but-you-can-have-it-by-lisa-ray/",
+      "language": "en"
+    },
+    "verification": "confirmed",
+    "region": "asia",
+    "eventKey": "harpercollins:lisa-ray:its-mine-but-you-can-have-it:announcement:2026"
+  },
+  {
+    "id": "harpercollins-six-indian-folklore-books-20261211",
+    "category": "publishing",
+    "kind": "news",
+    "eventDate": "2026-12-11",
+    "publishedAt": "2026-12-11T05:00:00Z",
+    "verifiedAt": "2026-12-11T09:31:49Z",
+    "title": {
+      "ru": "HarperCollins India представило шесть книг об индийском фольклоре",
+      "en": "HarperCollins India presents six books rooted in Indian folklore"
+    },
+    "summary": {
+      "ru": "В новую подборку издателя вошли Vikram and Vetala Дугласа Дж. Пенника, A Fistful of Salt Н. Прабхакарана в переводе Джаяшри Калатхил и Ayasi Танви Сингх. Подборку дополняют Rakshasa, Daiva и Dakini К. Хари Кумара.",
+      "en": "The publisher’s new selection includes Douglas J. Penick’s Vikram and Vetala, N. Prabhakaran’s A Fistful of Salt translated by Jayasree Kalathil, and Tanvi Singh’s Ayasi. The remaining titles are K. Hari Kumar’s Rakshasa, Daiva and Dakini."
+    },
+    "source": {
+      "name": "HarperCollins India",
+      "url": "https://harpercollins.co.in/blog/late-night-ghost-stories-and-forgotten-legends-6-indian-folklore-books-that-will-keep-you-hooked/",
+      "language": "en"
+    },
+    "verification": "confirmed",
+    "region": "asia",
+    "eventKey": "harpercollins:indian-folklore:six-book-selection:2026-12-11"
   }
 ]
