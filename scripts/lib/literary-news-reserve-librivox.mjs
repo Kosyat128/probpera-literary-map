@@ -162,7 +162,7 @@ export function parseLibriVoxReleases({ rss, api, ...settings } = {}) {
 
 async function officialDocument(url, kind, fetchImpl) {
   let response;
-  try { response = await fetchImpl(url, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(LIBRIVOX_RESERVE_LIMITS.timeoutMs),
+  try { response = await fetchImpl(url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(LIBRIVOX_RESERVE_LIMITS.timeoutMs),
     headers: { Accept: kind === 'api' ? 'application/json' : 'application/rss+xml, application/xml' } }); }
   catch { fail('librivox_source_unavailable'); }
   const expectedType = kind === 'api' ? /^application\/json(?:\s*;|$)/iu : /^(?:application\/(?:rss\+xml|xml)|text\/xml)(?:\s*;|$)/iu;

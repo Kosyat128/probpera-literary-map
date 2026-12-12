@@ -112,7 +112,7 @@ describe('official LibriVox recording releases', () => {
 });
 
 function response(url, body, type, extras = {}) {
-  const result = new Response(body, { status: 200, headers: { 'content-type': type, ...extras.headers } });
+  const result = new Response(body, { status: extras.status || 200, headers: { 'content-type': type, ...extras.headers } });
   Object.defineProperty(result, 'url', { value: extras.url || url });
   if (extras.redirected) Object.defineProperty(result, 'redirected', { value: true });
   return result;
@@ -124,7 +124,7 @@ const sourceResponse = (url, extras) => url === LIBRIVOX_RELEASES_RSS_URL
 describe('bounded official LibriVox collection', () => {
   it('makes exactly two fixed GETs with since, selected fields, no redirects and no book/audio/embedded-link requests', async () => {
     const fetchImpl = vi.fn(async (url, init) => {
-      expect(init.method).toBe('GET'); expect(init.redirect).toBe('error'); expect(init.signal).toBeInstanceOf(AbortSignal);
+      expect(init.method).toBe('GET'); expect(init.redirect).toBe('manual'); expect(init.signal).toBeInstanceOf(AbortSignal);
       return sourceResponse(url);
     });
     const rows = await fetchLibriVoxReleases({ current, fetchImpl });
@@ -139,7 +139,8 @@ describe('bounded official LibriVox collection', () => {
     expect(urls.map(url => url.pathname).sort()).toEqual(['/api/feed/audiobooks', '/rss/latest_releases']);
   });
 
-  it.each([{ url: 'https://evil.example/feed' }, { redirected: true }, { headers: { 'content-type': 'text/html' } }])
+  it.each([{ url: 'https://evil.example/feed' }, { redirected: true },
+    { status: 302, headers: { location: 'https://evil.example/feed' } }, { headers: { 'content-type': 'text/html' } }])
   ('rejects a changed final origin, redirect or wrong response type without retry: %j', async extras => {
     const fetchImpl = vi.fn(async url => sourceResponse(url, extras));
     await expect(fetchLibriVoxReleases({ current, fetchImpl })).rejects.toThrow('librivox_source_invalid');

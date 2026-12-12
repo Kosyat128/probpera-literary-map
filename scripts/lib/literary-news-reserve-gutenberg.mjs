@@ -122,7 +122,7 @@ export function parseGutenbergRecord(xml, id, current = new Date()) {
 }
 
 async function fetchXml(url,kind,fetchImpl) {
-  const response = await fetchImpl(url,{method:'GET',redirect:'error',signal:AbortSignal.timeout(12000),
+  const response = await fetchImpl(url,{method:'GET',redirect:'manual',signal:AbortSignal.timeout(12000),
     headers:{Accept:'application/atom+xml, application/rss+xml, application/rdf+xml, application/xml'}});
   if (response.status !== 200 || response.redirected || response.url !== url || !response.body
     || !mime[kind].test(response.headers.get('content-type') || '')

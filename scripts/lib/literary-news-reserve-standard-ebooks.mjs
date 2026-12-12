@@ -90,7 +90,7 @@ export function parseStandardEbooksReleases(xml, current = new Date()) {
 
 export async function collectStandardEbooksReserve({current = new Date(), fetchImpl = fetch} = {}) {
   const response = await fetchImpl(STANDARD_EBOOKS_RELEASES_URL, {
-    redirect:'error', signal:AbortSignal.timeout(15000), headers:{Accept:'application/atom+xml, application/xml'},
+    redirect:'manual', signal:AbortSignal.timeout(15000), headers:{Accept:'application/atom+xml, application/xml'},
   });
   if (response.status !== 200 || response.redirected || response.url !== STANDARD_EBOOKS_RELEASES_URL || !response.body
     || !/^(?:application\/(?:atom\+xml|xml)|text\/xml)(?:\s*;|$)/iu.test(response.headers.get('content-type') || '')) {
