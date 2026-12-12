@@ -1,9 +1,9 @@
-import { dailyNewsModelRequest, parseDailyNewsModelResult } from '../lib/literary-news-daily-automation.mjs';
+import { parseDailyNewsModelResult } from '../lib/literary-news-daily-automation.mjs';
 import { NATIVE_AI_PROBE_DRAFT, NATIVE_AI_PROBE_MESSAGES,
   matchesNativeAiProbeFixture } from '../lib/literary-news-native-ai-probe-fixture.mjs';
 
 export const AI_CAPABILITY_PROBE_URL = 'https://native-ai-probe.invalid/capability';
-const DRAFT_MODELS = ['@cf/google/gemma-4-26b-a4b-it', '@cf/zai-org/glm-4.7-flash'];
+const DRAFT_MODELS = ['@cf/openai/gpt-oss-120b', '@cf/google/gemma-4-26b-a4b-it'];
 const TIMEOUT_MS = 40_000;
 const MAX_RESPONSE_BYTES = 64 * 1024;
 const diagnosticCode = value => {
@@ -12,14 +12,13 @@ const diagnosticCode = value => {
 };
 
 function makeProbes() {
-  return DRAFT_MODELS.map(model => {
-    const { input: draft } = dailyNewsModelRequest({ phase: 'draft', messages: structuredClone(NATIVE_AI_PROBE_MESSAGES) });
-    const { name, schema, strict } = draft.text.format;
-    return { phase: 'draft', model, expected: NATIVE_AI_PROBE_DRAFT,
-      input: { messages: draft.input, max_completion_tokens: 320, stream: false, temperature: 0,
-        chat_template_kwargs: { enable_thinking: false }, response_format: { type: 'json_schema',
-          json_schema: { name, schema, strict } } } };
-  });
+  const [gpt, gemma] = DRAFT_MODELS;
+  const commonInput = () => ({ messages: structuredClone(NATIVE_AI_PROBE_MESSAGES), stream: false, temperature: 0,
+    response_format: { type: 'json_object' } });
+  return [{ phase: 'draft', model: gpt, expected: NATIVE_AI_PROBE_DRAFT,
+    input: { ...commonInput(), max_tokens: 640 } },
+  { phase: 'draft', model: gemma, expected: NATIVE_AI_PROBE_DRAFT,
+    input: { ...commonInput(), max_completion_tokens: 320, chat_template_kwargs: { enable_thinking: false } } }];
 }
 
 export const AI_CAPABILITY_PROBE_MODELS = Object.freeze(makeProbes().map(({ phase, model }) => Object.freeze({ phase, model })));

@@ -23,12 +23,12 @@ test('a provider 500 on the first draft model does not suppress the second draft
   assert.deepEqual(calls.map(call => call.model), AI_CAPABILITY_PROBE_MODELS.map(row => row.model));
   assert.ok(calls.every(call => call.options.returnRawResponse && call.options.signal instanceof AbortSignal));
   for (const { payload } of calls) {
-    assert.equal(payload.response_format.json_schema.name, 'literary_news_draft');
-    assert.equal(payload.response_format.json_schema.schema.type, 'object');
-    assert.equal(payload.response_format.json_schema.strict, true);
-    assert.equal(payload.max_completion_tokens, 320);
-    assert.equal(payload.chat_template_kwargs.enable_thinking, false);
+    assert.deepEqual(payload.response_format, { type: 'json_object' });
+    assert.ok(payload.messages.every(message => !Object.hasOwn(message, 'schema')));
   }
+  assert.equal(calls[0].payload.max_tokens, 640);
+  assert.equal(calls[1].payload.max_completion_tokens, 320);
+  assert.equal(calls[1].payload.chat_template_kwargs.enable_thinking, false);
   assert.doesNotMatch(JSON.stringify(report), /privateProviderData|must not log/);
   assert.equal((await worker.fetch(request(), { AI: { run() { throw Error('repeated call'); } } })).status, 409);
 });
@@ -76,8 +76,8 @@ test('diagnostic wrapper verifies and disposes both isolated resources', async (
 test('bundles a private, fixed-fixture worker with no cron or publication binding', async () => {
   const code = await buildAiCapabilityProbeWorker();
   assert.match(code, /native-ai-probe\.invalid\/capability/);
+  assert.match(code, /@cf\/openai\/gpt-oss-120b/);
   assert.match(code, /@cf\/google\/gemma-4-26b-a4b-it/);
-  assert.match(code, /@cf\/zai-org\/glm-4\.7-flash/);
   assert.doesNotMatch(code, /env\.(?:NEWS_STATE|TELEGRAM|SUPABASE)|onScheduled/);
 });
 
