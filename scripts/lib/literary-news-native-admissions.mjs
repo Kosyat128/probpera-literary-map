@@ -6,6 +6,7 @@ import { newsAnnouncementEligible } from './literary-news-reviewed.mjs';
 import { newsSemanticRevision } from './literary-news-social.mjs';
 import { fetchNewsFeedWithTransientRetry } from './literary-news-feed-request.mjs';
 import { newsEditorialExclusion } from './literary-news-editorial-scope.mjs';
+import { NEWS_DELIVERY_HOURS } from './literary-news-pacing.mjs';
 
 export const NATIVE_NEWS_ADMISSION_FEED_URL = 'https://news.probpera.ru/api/literary-news/feed?contract=2&timeZone=Europe%2FMoscow';
 export const NATIVE_NEWS_ADMISSION_MAX_ITEMS = 24;
@@ -16,6 +17,9 @@ const transientTransportCodes = new Set(['ECONNRESET', 'ETIMEDOUT', 'UND_ERR_CON
 const feedTransportInterrupted = (error, signal) => error?.name === 'TimeoutError'
   || (error?.name === 'AbortError' && signal.reason?.name === 'TimeoutError')
   || transientTransportCodes.has(error?.cause?.code ?? error?.code);
+const reserveId = /^reserve-(?:standard-ebooks|gutenberg|librivox)-[a-f0-9]{32}$/u;
+export const isAutomaticNewsReserveId = id => typeof id === 'string' && reserveId.test(id);
+const byOldest = (left, right) => left.published - right.published || left.index - right.index;
 
 /** One fixed, complete public representation; its original proof is never replaced by a subset proof. */
 export async function fetchNativeNewsAdmissionFeed({ fetchImpl = fetch, waitImpl, current = new Date() } = {}) {
@@ -77,13 +81,37 @@ export function selectNativeNewsReserveIds(feed, current = new Date()) {
   return selectNativeNewsAdmissionLanes(feed, current).reserve;
 }
 
+function rotateAutomaticReserve(rows, count, current) {
+  if (rows.length <= count) return rows;
+  const { start, endExclusive } = NEWS_DELIVERY_HOURS;
+  const moscowHour = Math.floor((current.getTime() + 3 * 3600000) / 3600000);
+  const hourOfDay = moscowHour % 24;
+  // Capture is inactive overnight. Advance only through its open hours so a
+  // burst that spans several rounds cannot be stuck in the closed interval.
+  const round = Math.floor(moscowHour / 24) * (endExclusive - start)
+    + Math.min(Math.max(hourOfDay - start, 0), endExclusive - start - 1);
+  const offset = (round % Math.ceil(rows.length / count)) * count;
+  const selected = rows.slice(offset, offset + count);
+  return selected.concat(rows.slice(0, count - selected.length));
+}
+
 /** Capture and operations can share one eligibility pass over the full proof. */
 export function selectNativeNewsAdmissionLanes(feed, current = new Date()) {
   const eligible = eligibleNativeNewsAdmissionRows(feed, current);
-  return { primary: eligible.slice(0, NATIVE_NEWS_ADMISSION_MAX_ITEMS).map(({ item }) => item.id),
-    reserve: eligible.slice(NATIVE_NEWS_ADMISSION_MAX_ITEMS)
-      .sort((left, right) => left.published - right.published || left.index - right.index)
-      .slice(0, NATIVE_NEWS_RESERVE_MAX_ITEMS).map(({ item }) => item.id) };
+  const ordinary = eligible.filter(({item}) => !isAutomaticNewsReserveId(item.id));
+  const automatic = eligible.filter(({item}) => isAutomaticNewsReserveId(item.id));
+  const primary = ordinary.slice(0, NATIVE_NEWS_ADMISSION_MAX_ITEMS);
+  const spare = NATIVE_NEWS_ADMISSION_MAX_ITEMS - primary.length;
+  const tail = ordinary.slice(NATIVE_NEWS_ADMISSION_MAX_ITEMS).sort(byOldest);
+  const automaticTail = automatic.slice(spare).sort(byOldest);
+  const ordinarySeats = NATIVE_NEWS_RESERVE_MAX_ITEMS - Math.min(automaticTail.length, NATIVE_NEWS_RESERVE_MAX_ITEMS / 2);
+  const ordinaryReserve = tail.slice(0, ordinarySeats);
+  const automaticReserve = rotateAutomaticReserve(automaticTail, NATIVE_NEWS_RESERVE_MAX_ITEMS - ordinaryReserve.length, current);
+  const reserve = ordinaryReserve.concat(automaticReserve);
+  return {
+    primary: primary.concat(automatic.slice(0, spare)).map(({item}) => item.id),
+    reserve: reserve.map(({item}) => item.id),
+  };
 }
 
 /** A current full feed authorizes creates, while remote corrections retain their existing durable identities. */

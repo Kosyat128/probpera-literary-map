@@ -7,6 +7,7 @@ import { selectReviewed } from "./literary-news-reviewed.mjs";
 import { LITERARY_NEWS_SOURCES } from "./literary-news-sources.mjs";
 import { NEWS_HELD_QUEUE_KEY, NEWS_SOURCE_STATE_KEY, NEWS_STATE_MAX_BYTES, parseNewsSourceState, pendingNewsSourceState } from "./literary-news-state.mjs";
 import { NOBEL_PROFILE_KEY } from "./literary-news-nobel-profile.mjs";
+import { AUTOMATIC_NEWS_RESERVE_KEY } from "./literary-news-automatic-reserve.mjs";
 import { DAILY_NEWS_PROFILE_KEY } from './literary-news-daily-profile.mjs';
 
 const CURRENT = new Date("2026-09-05T12:00:00Z");
@@ -104,7 +105,7 @@ describe("public literary news Worker", () => {
     expect(response.headers.get("x-probpera-news-release")).toBe(SHA);
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
-    expect(env.NEWS_STATE.get.mock.calls).toEqual([[NEWS_SOURCE_STATE_KEY,"stream"],[NOBEL_PROFILE_KEY,"stream"],[DAILY_NEWS_PROFILE_KEY,"stream"]]);
+    expect(env.NEWS_STATE.get.mock.calls).toEqual([[NEWS_SOURCE_STATE_KEY,"stream"],[NOBEL_PROFILE_KEY,"stream"],[DAILY_NEWS_PROFILE_KEY,"stream"],[AUTOMATIC_NEWS_RESERVE_KEY,"stream"]]);
     expect(feed).toMatchObject({ mode: "reviewed", timeZone: "Asia/Tokyo", lastCheckedAt: EARLIER, pendingCount: 2 });
     expect(feed.items.length).toBeGreaterThan(0);
     expect(feed.items.every((item) => item.verification === "confirmed" && item.title.ru && item.title.en)).toBe(true);

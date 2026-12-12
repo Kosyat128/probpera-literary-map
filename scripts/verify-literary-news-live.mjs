@@ -7,6 +7,7 @@ import limits from "../data/news/contract.json" with { type: "json" };
 import { selectReviewed, validTimestamp } from "./lib/literary-news-reviewed.mjs";
 import { publicNewsItem, validNewsWithdrawals, verifyPublishedNewsSnapshot } from "./lib/literary-news-publication.mjs";
 import { validateNobelPublishedItem } from "./lib/literary-news-nobel-profile.mjs";
+import { validateAutomaticReservePublishedItem } from './lib/literary-news-automatic-reserve.mjs';
 import { DAILY_NEWS_PROFILE_KEY, dailyPublishedRecords } from "./lib/literary-news-daily-profile.mjs";
 import { createDailyNewsStorageClient } from "./lib/literary-news-daily-automation.mjs";
 import { newsEditorialExclusion } from "./lib/literary-news-editorial-scope.mjs";
@@ -54,15 +55,16 @@ export async function verifyLiteraryNewsFeed(feed, { timeZone, contractVersion =
       && !records.some(authored=>authored.kind===item.kind && authored.category===item.category
         && authored.eventDate===item.eventDate && authored.source?.url===item.source.url));
     const knownIds = new Set([...records,...dailyRecords].map(item=>item.id));
-    const approvedExtras = feed.items.filter(item=>!knownIds.has(item.id)).map(item=> {
+    const approvedExtras = await Promise.all(feed.items.filter(item=>!knownIds.has(item.id)).map(async item=> {
       if (/^daily-/.test(item?.id || "")) throw new Error(dailyProfile === null
         ? "daily_profile_evidence_required" : "daily_profile_public_mismatch");
-      const extra = validateNobelPublishedItem(item,captured);
+      const extra = item.id.startsWith('reserve-')
+        ? await validateAutomaticReservePublishedItem(item,captured) : validateNobelPublishedItem(item,captured);
       assert.ok(!authoredEvents.has(extra.eventKey) && !records.some(authored=>authored.kind===extra.kind
         && authored.category===extra.category && authored.eventDate===extra.eventDate && authored.source?.url===extra.source.url),
       "An approved profile must not duplicate an authored event");
       return extra;
-    });
+    }));
     const removed = new Set(activeWithdrawals.map(row=>row.id));
     const expected = selectReviewed([...records,...dailyRecords,...approvedExtras]
       .filter(item=>!removed.has(item.id) && !newsEditorialExclusion(item)),captured,timeZone)
