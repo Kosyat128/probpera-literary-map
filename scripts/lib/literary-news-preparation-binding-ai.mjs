@@ -1,7 +1,7 @@
 import {DAILY_NEWS_AI_CAPACITY_CODE,DAILY_NEWS_DRAFT_FORMATS,dailyNewsDraftFormat,dailyNewsModelRequest,normalizeDailyNewsAiProviderCode,
   parseDailyNewsJsonObjectDraftResult,parseDailyNewsModelResult} from './literary-news-daily-automation.mjs';
 import {observeDailyNewsAiUsage} from './literary-news-utc-inference-budget.mjs';
-import {NEWS_AI_PROVIDER_HTTP_STATUS,sanitizeProviderDiagnosticCode,sanitizeProviderErrorClass}
+import {DailyNewsAiResponseFormatError,NEWS_AI_PROVIDER_HTTP_STATUS,sanitizeProviderDiagnosticCode,sanitizeProviderErrorClass}
   from './literary-news-ai-provider-diagnostics.mjs';
 
 const fail=code=>{throw Error(code);};
@@ -26,8 +26,8 @@ export function createPreparationBindingAi(binding,{deadline=Infinity,now=()=>Da
   return{async request(args){
     if(stopped)throw stopped;
     if(deadline-now()<timeoutMs+15000)fail('ai_execution_deadline');
-    const{model,input}=dailyNewsModelRequest({...args,draftFormat:format}),signal=AbortSignal.timeout(timeoutMs);let timer;
-    try{const result=await Promise.race([binding.run(model,input,{signal}),new Promise((_,reject)=>{
+    const{model,input}=dailyNewsModelRequest({...args,draftFormat:format}),signal=AbortSignal.timeout(timeoutMs);let result,timer;
+    try{result=await Promise.race([binding.run(model,input,{signal}),new Promise((_,reject)=>{
       timer=setTimeout(()=>reject(Error('ai_request_timeout')),timeoutMs);})]);
       observeDailyNewsAiUsage(result,args.observeUsage);
       const codes=[...(Array.isArray(result?.errors)?result.errors:[]),result?.error]
@@ -40,11 +40,11 @@ export function createPreparationBindingAi(binding,{deadline=Infinity,now=()=>Da
         throw Object.assign(Error('ai_http_429'),{code:DAILY_NEWS_AI_CAPACITY_CODE,httpStatus:429});
       if(codes.includes(429)||status===429)throw Object.assign(Error('ai_http_429'),{httpStatus:429});
       const diagnosticCode=codes.find(code=>sanitizeProviderDiagnosticCode(code)!==null);
-      if(status>=400||diagnosticCode!==undefined)
+      const rejectedEnvelope=result!=null&&(result.success===false||result.error!=null
+        ||result.errors!=null&&(!Array.isArray(result.errors)||result.errors.length>0));
+      if(result==null||status>=400||diagnosticCode!==undefined||rejectedEnvelope)
         throw Object.assign(Error('daily_preparation_unavailable'),{httpStatus:status,
           ...(diagnosticCode===undefined?{}:{code:diagnosticCode})});
-      return args.phase==='draft'&&format===DAILY_NEWS_DRAFT_FORMATS.jsonObject
-        ?parseDailyNewsJsonObjectDraftResult(result):parseDailyNewsModelResult(result);
     }catch(error){
       const code=normalizeDailyNewsAiProviderCode(error?.code)??normalizeDailyNewsAiProviderCode(error?.cause?.code)
         ??messageProviderCode(error?.message);
@@ -68,5 +68,14 @@ export function createPreparationBindingAi(binding,{deadline=Infinity,now=()=>Da
           ...(diagnosticCode===null?{}:{providerDiagnosticCode:diagnosticCode}),providerErrorClass:errorClass});
       throw stopped;
     }finally{clearTimeout(timer);}
+    try{
+      return args.phase==='draft'&&format===DAILY_NEWS_DRAFT_FORMATS.jsonObject
+        ?parseDailyNewsJsonObjectDraftResult(result):parseDailyNewsModelResult(result);
+    }catch(error){
+      if(['ai_response_incomplete','ai_response_json_invalid'].includes(error?.message))
+        throw new DailyNewsAiResponseFormatError(error.message);
+      stopped=Object.assign(Error(safeError(error)),{httpStatus:null,providerErrorClass:sanitizeProviderErrorClass(error?.name)});
+      throw stopped;
+    }
   }};
 }

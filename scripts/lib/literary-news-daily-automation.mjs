@@ -5,7 +5,7 @@ import { checkedUtcInferenceBudgets, copyUtcInferenceBudgets, ensureUtcInference
   mergeUtcInferenceBudgets, utcInferenceBudgetStatus, observeDailyNewsAiUsage,
   addUtcInferenceUsage, DAILY_NEWS_UTC_CALL_LIMIT } from './literary-news-utc-inference-budget.mjs';
 import { compactLiteraryNewsReviewContext, LITERARY_NEWS_REVIEW_CONTEXT_INSTRUCTION } from './literary-news-review-context-compact.mjs';
-import { checkedNewsAiDiagnostics } from './literary-news-ai-provider-diagnostics.mjs';
+import { checkedNewsAiDiagnostics, DailyNewsAiResponseFormatError } from './literary-news-ai-provider-diagnostics.mjs';
 import { NEWS_PREPARATION_SLOT_MS } from './literary-news-preparation-slots.mjs';
 import { DAILY_NEWS_DRAFT_PROTOCOL, DAILY_NEWS_DRAFT_DETAIL_REASONS, dailyDraftFailure } from './literary-news-draft-diagnostics.mjs';
 import { createLiteralEvidenceCatalog, decodeLiteralEvidenceDraft } from './literary-news-literal-evidence.mjs';
@@ -505,7 +505,8 @@ export async function runDailyNewsAutomation({ intake, previous = null, ai, revi
   if (state.intakeHistory !== undefined || intake.intakeHistory !== undefined)
     state.intakeHistory = mergeDailyIntakeHistory(current, state.intakeHistory, intake.intakeHistory);
   const day = dailyNewsDay(current), withinWindow = day >= DAILY_NEWS_WINDOW.start && day < DAILY_NEWS_WINDOW.endExclusive;
-  const held = [], media = []; let calls = 0, newlyAccepted = 0, stoppedReason = null, providerHttpStatus = null;
+  const held = [], media = [], malformedCandidates = new Set();
+  let calls = 0, newlyAccepted = 0, stoppedReason = null, providerHttpStatus = null;
   let providerCode = null, utcBudgetBlockedAt = null, providerDiagnostics = {};
   const inferenceNow = () => { const observed = now();
     return Number.isFinite(observed?.getTime?.()) && observed > current ? observed : current; };
@@ -534,6 +535,7 @@ export async function runDailyNewsAutomation({ intake, previous = null, ai, revi
     let candidate, draft, review, draftEvidence;
     try { candidate = await checkedDailyCandidate(detail, current, sources); }
     catch (error) { held.push({ sourceId: detail?.sourceId || null, reason: safeError(error) }); continue; }
+    if (malformedCandidates.has(candidate.key)) continue;
     const id = "daily-" + (await dailyNewsDigest(candidate.url)).slice(0, 32);
     if (urls.has(candidate.url) || removed.has(id) || removed.has(detail.id)) {
       held.push({ sourceId: candidate.source.id, reason: "daily_existing_or_withdrawn" }); continue;
@@ -631,6 +633,13 @@ export async function runDailyNewsAutomation({ intake, previous = null, ai, revi
       try { media.push({ newsId: record.id, ...await photoReadiness(record, detail) }); }
       catch { media.push({ newsId: record.id, status: "photo_held", reason: "media_verification_unavailable" }); }
     } catch (error) {
+      if (error instanceof DailyNewsAiResponseFormatError) {
+        // Keep a checked draft for a future review, and do not cache a formatting
+        // error as an editorial rejection of this article.
+        malformedCandidates.add(candidate.key);
+        held.push({ sourceId: candidate.source.id, reason: safeError(error), protocolVersion: DAILY_NEWS_DRAFT_PROTOCOL });
+        continue;
+      }
       stoppedReason = safeError(error);
       providerHttpStatus = Number.isInteger(error?.httpStatus) && error.httpStatus >= 100 && error.httpStatus <= 599 ? error.httpStatus : null;
       providerDiagnostics = checkedNewsAiDiagnostics(error);

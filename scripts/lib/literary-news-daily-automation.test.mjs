@@ -88,6 +88,55 @@ describe('same-model JSON object draft transport', () => {
     expect(json.profile.records).toEqual([]);
     expect(json.report.held).toMatchObject([{ reason: 'daily_draft_ungrounded' }]);
   });
+
+  it.each(['draft', 'review'])('continues past an inadmissible native %s output without rejecting the article in the cache', async failingPhase => {
+    const first = detail(0), next = detail(1);
+    const run = vi.fn(async (model, input) => {
+      const { SOURCE_DATA } = JSON.parse(input.messages[1].content);
+      const n = Number(/item(\d+)$/.exec(SOURCE_DATA.url)[1]);
+      const phase = model === DAILY_NEWS_MODELS.draft ? 'draft' : 'review';
+      if (n === 0 && phase === failingPhase)
+        return phase === 'draft' ? { status: 'incomplete', response: '{}' } : { response: '{not a JSON object', errors: [] };
+      return phase === 'draft' ? { response: referencedDraftFixture(draft(n), input.messages) } : { response: review() };
+    });
+    const result = await runDailyNewsAutomation(options([first, first, next], createPreparationBindingAi({ run }, { draftFormat }), { draftFormat }));
+    expect(result.report).toMatchObject({ stoppedReason: null, newlyAccepted: 1, held: [{
+      sourceId: 'fixture', reason: failingPhase === 'draft' ? 'ai_response_incomplete' : 'ai_response_json_invalid' }] });
+    expect(result.report.utcInferenceBudget.reservedCalls).toBe(failingPhase === 'draft' ? 3 : 4);
+    expect(run).toHaveBeenCalledTimes(result.report.utcInferenceBudget.reservedCalls);
+    expect(result.profile.records[0].source.url).toBe(next.source.url);
+    const firstCache = result.state.reviewCache.find(row => row.sourceUrl === first.source.url);
+    if (failingPhase === 'draft') expect(firstCache).toBeUndefined();
+    else expect(firstCache).toMatchObject({ status: 'draft' });
+    const retried = aiFixture();
+    const later = await runDailyNewsAutomation(options([first], retried, { draftFormat, previous: result.state }));
+    expect(later.report.newlyAccepted).toBe(1);
+    expect(retried.requests.map(({ phase }) => phase)).toEqual(failingPhase === 'draft' ? ['draft', 'review'] : ['review']);
+  });
+
+  it.each(['opaque provider failure', 'ai_response_json_invalid'])('leaves a transport exception behind the circuit breaker (%s)', async reason => {
+    const run = vi.fn(async () => { throw Error(reason); });
+    const result = await runDailyNewsAutomation(options([detail(0), detail(1)], createPreparationBindingAi({ run }, { draftFormat }), { draftFormat }));
+    expect(run).toHaveBeenCalledOnce();
+    expect(result.report).toMatchObject({ status: 'provider_degraded', held: [], stoppedReason:
+      reason === 'ai_response_json_invalid' ? reason : 'daily_preparation_unavailable' });
+    expect(result.state.reviewCache).toEqual([]);
+  });
+
+  it.each([
+    { success: false, response: '{}' },
+    { error: { code: 9999, message: 'private' }, response: '{}' },
+    { errors: [{ code: 9999 }], response: '{}' },
+    { errors: 'unrecognized', response: '{}' },
+    undefined, null,
+  ])('does not continue on a rejected or absent provider envelope %#', async envelope => {
+    const run = vi.fn(async () => envelope);
+    const result = await runDailyNewsAutomation(options([detail(0), detail(1)], createPreparationBindingAi({ run }, { draftFormat }), { draftFormat }));
+    expect(run).toHaveBeenCalledOnce();
+    expect(result.report).toMatchObject({ status: 'provider_degraded', held: [], stoppedReason: 'daily_preparation_unavailable',
+      providerHttpStatus: null, newlyAccepted: 0 });
+    expect(result.state.reviewCache).toEqual([]);
+  });
 });
 
 describe('durable UTC reservations alongside the unchanged Moscow budget', () => {
