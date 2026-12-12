@@ -2,20 +2,21 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { NATIVE_AI_PROBE_DRAFT } from './lib/literary-news-native-ai-probe-fixture.mjs';
 import { buildAiCapabilityProbeWorker, checkAiCapability, validateAiCapabilityReport } from './lib-literary-news-ai-capability-probe.mjs';
-import { AI_CAPABILITY_PROBE_MODELS, AI_CAPABILITY_PROBE_URL, createAiCapabilityProbeWorker }
+import { AI_CAPABILITY_PROBE_MODELS, AI_CAPABILITY_PROBE_URL, createAiCapabilityProbeWorker, makeDraftFixtures }
   from './workers/literary-news-ai-capability-probe-worker.mjs';
 
 const internalAuth = { accountId: '0123456789abcdef0123456789abcdef', apiToken: 'offline-fake-token' };
 const request = (path = AI_CAPABILITY_PROBE_URL, options = { method: 'POST' }) => new Request(path, options);
 
 test('a provider 500 on the first draft model does not suppress the second draft call', async () => {
+  const fixtures = await makeDraftFixtures();
   const calls = [];
   const worker = createAiCapabilityProbeWorker();
   const response = await worker.fetch(request(), { AI: { async run(model, payload, options) {
     calls.push({ model, payload, options });
     return calls.length === 1
       ? Response.json({ internalCode: 8005, privateProviderData: 'must not log' }, { status: 500 })
-      : Response.json({ choices: [{ message: { content: JSON.stringify(NATIVE_AI_PROBE_DRAFT) } }] });
+      : Response.json({ choices: [{ message: { content: JSON.stringify(fixtures.accepted) } }] });
   } } });
   const report = validateAiCapabilityReport(await response.json());
   assert.deepEqual(report.outcomes.map(({ status, upstreamStatus, upstreamCode }) => [status, upstreamStatus, upstreamCode]),
@@ -27,8 +28,10 @@ test('a provider 500 on the first draft model does not suppress the second draft
     assert.ok(payload.messages.every(message => !Object.hasOwn(message, 'schema')));
   }
   assert.equal(calls[0].payload.max_tokens, 640);
-  assert.equal(calls[1].payload.max_completion_tokens, 320);
+  assert.equal(calls[1].payload.max_completion_tokens, 384);
   assert.equal(calls[1].payload.chat_template_kwargs.enable_thinking, false);
+  assert.deepEqual(JSON.parse(calls[0].payload.messages[1].content), NATIVE_AI_PROBE_DRAFT);
+  assert.deepEqual(JSON.parse(calls[1].payload.messages[1].content).expectedDraft, fixtures.accepted);
   assert.doesNotMatch(JSON.stringify(report), /privateProviderData|must not log/);
   assert.equal((await worker.fetch(request(), { AI: { run() { throw Error('repeated call'); } } })).status, 409);
 });
@@ -51,6 +54,7 @@ test('rejects request-defined model and data and redacts malformed upstream outp
 });
 
 test('diagnostic wrapper verifies and disposes both isolated resources', async () => {
+  const fixtures = await makeDraftFixtures();
   const worker = createAiCapabilityProbeWorker();
   const order = [];
   const startSession = async auth => {
@@ -62,7 +66,7 @@ test('diagnostic wrapper verifies and disposes both isolated resources', async (
     return { async dispatchFetch(url, options) {
       return worker.fetch(request(url, options), { AI: { async run(model) {
         if (model === AI_CAPABILITY_PROBE_MODELS[0].model) throw Object.assign(Error('8005: private detail'), { status: 500 });
-        return { success: true, result: { choices: [{ message: { content: JSON.stringify(NATIVE_AI_PROBE_DRAFT) } }] } };
+        return { success: true, result: { choices: [{ message: { content: JSON.stringify(fixtures.accepted) } }] } };
       } } });
     }, async dispose() { order.push('runtime'); } };
   };
@@ -71,6 +75,23 @@ test('diagnostic wrapper verifies and disposes both isolated resources', async (
   assert.equal(report.outcomes[0].upstreamCode, 8005);
   assert.equal(report.outcomes[1].status, 'confirmed');
   assert.doesNotMatch(JSON.stringify(report), /private detail|offline-fake/);
+});
+
+test('only allowlisted diagnostics are reported and a paraphrased fictional bilingual draft can pass', async () => {
+  const fixtures = await makeDraftFixtures();
+  const worker = createAiCapabilityProbeWorker();
+  const response = await worker.fetch(request(), { AI: { async run(model) {
+    if (model === AI_CAPABILITY_PROBE_MODELS[0].model)
+      return { response: { ...fixtures.held, reason: 'sensitive nonfixture value', unsafeProperty: 'do not emit' } };
+    return { response: { ...fixtures.accepted, title: { ru: 'Роман Paper Moon выпустило издательство Ink Lantern Press',
+      en: 'Ink Lantern Press publishes Paper Moon' } } };
+  } } });
+  const report = validateAiCapabilityReport(await response.json());
+  assert.deepEqual(report.outcomes.map(({ status, mismatches }) => [status, mismatches]),
+    [['fixture_unconfirmed', ['wrong_keys', 'wrong_reason']], ['confirmed', undefined]]);
+  assert.doesNotMatch(JSON.stringify(report), /sensitive|unsafeProperty|Paper Moon|Ink Lantern/);
+  report.outcomes[0].mismatches.push('untrusted diagnostic');
+  assert.throws(() => validateAiCapabilityReport(report), /report_unconfirmed/);
 });
 
 test('bundles a private, fixed-fixture worker with no cron or publication binding', async () => {

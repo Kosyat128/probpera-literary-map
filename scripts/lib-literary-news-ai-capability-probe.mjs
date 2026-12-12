@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { nativeAiProbeRuntimeOptions, startNativeAiProbeSession } from './check-literary-news-native-ai-binding.mjs';
-import { AI_CAPABILITY_PROBE_MODELS, AI_CAPABILITY_PROBE_URL } from './workers/literary-news-ai-capability-probe-worker.mjs';
+import { AI_CAPABILITY_MISMATCHES, AI_CAPABILITY_PROBE_MODELS, AI_CAPABILITY_PROBE_URL }
+  from './workers/literary-news-ai-capability-probe-worker.mjs';
 
 const fail = code => { throw Error(code); };
 const outcomeStatuses = new Set(['confirmed', 'upstream_rejected', 'binding_rejected', 'response_invalid',
@@ -15,7 +16,11 @@ export function validateAiCapabilityReport(report) {
   const outcomes = report.outcomes.map((row, index) => {
     const { phase, model } = AI_CAPABILITY_PROBE_MODELS[index];
     if (!row || row.phase !== phase || row.model !== model || row.published !== false || !outcomeStatuses.has(row.status)
-      || !Object.keys(row).every(key => ['phase', 'model', 'status', 'published', 'upstreamStatus', 'upstreamCode'].includes(key))
+      || !Object.keys(row).every(key => ['phase', 'model', 'status', 'published', 'upstreamStatus', 'upstreamCode', 'mismatches'].includes(key))
+      || (Object.hasOwn(row, 'mismatches') && (!Array.isArray(row.mismatches) || row.mismatches.length === 0
+        || row.mismatches.length > AI_CAPABILITY_MISMATCHES.length || new Set(row.mismatches).size !== row.mismatches.length
+        || !row.mismatches.every(code => AI_CAPABILITY_MISMATCHES.includes(code))))
+      || (Object.hasOwn(row, 'mismatches') !== (row.status === 'fixture_unconfirmed'))
       || (Object.hasOwn(row, 'upstreamStatus') && (!Number.isInteger(row.upstreamStatus) || row.upstreamStatus < 100 || row.upstreamStatus > 599))
       || (Object.hasOwn(row, 'upstreamCode') && (!Number.isInteger(row.upstreamCode) || row.upstreamCode < 1 || row.upstreamCode > 10_000_000)))
       fail('report_unconfirmed');
