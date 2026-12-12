@@ -14,6 +14,9 @@ export const NEWS_AI_PROVIDER_HTTP_STATUS = Object.freeze({
 const ERROR_CLASSES = new Set(['TimeoutError', 'AbortError', 'InferenceUpstreamError', 'AiInternalError',
   'SyntaxError', 'TypeError', 'Error']);
 
+/** A completed native call returned an output the local parser could not admit. */
+export class DailyNewsAiResponseFormatError extends Error {}
+
 export function sanitizeProviderDiagnosticCode(value) {
   const code = typeof value === 'string' && /^[1-9]\d{3}$/u.test(value) ? Number(value) : value;
   return Number.isInteger(code) && Object.hasOwn(NEWS_AI_PROVIDER_HTTP_STATUS, code) ? code : null;
