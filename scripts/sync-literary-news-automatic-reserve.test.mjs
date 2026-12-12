@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from 'vitest';
-import {syncAutomaticNewsReserve} from './sync-literary-news-automatic-reserve.mjs';
+import {syncAutomaticNewsReserve} from './lib/literary-news-automatic-reserve-sync.mjs';
 import {AUTOMATIC_NEWS_RESERVE_KEY} from './lib/literary-news-automatic-reserve.mjs';
 import {createNewsStorageClient} from './lib/literary-news-kv-sync.mjs';
 import {handleNewsRequest} from './workers/literary-news-worker.mjs';

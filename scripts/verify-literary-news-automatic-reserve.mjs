@@ -1,4 +1,3 @@
-import { pathToFileURL } from 'node:url';
 import { createNewsStorageClient } from './lib/literary-news-kv-sync.mjs';
 import { automaticReservePublishedRecords,validateAutomaticReserveHeartbeat } from './lib/literary-news-automatic-reserve.mjs';
 
@@ -53,13 +52,11 @@ export async function verifyAutomaticReserveDeployment({accountId,apiToken,fetch
     profileUpdatedAt:profile?.updatedAt??null,retainedProfileCount:records.length,heartbeat};
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try {
-    const status=await verifyAutomaticReserveDeployment({accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.CLOUDFLARE_API_TOKEN});
-    console.log(JSON.stringify(status));
-  } catch (error) {
-    console.error(JSON.stringify({code:/^automatic_reserve_verification_[a-z_]+$/u.test(error?.message||'')
-      ? error.message : 'automatic_reserve_verification_failed'}));
-    process.exitCode=1;
-  }
+try {
+  const status=await verifyAutomaticReserveDeployment({accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.CLOUDFLARE_API_TOKEN});
+  console.log(JSON.stringify(status));
+} catch (error) {
+  console.error(JSON.stringify({code:/^automatic_reserve_verification_[a-z_]+$/u.test(error?.message||'')
+    ? error.message : 'automatic_reserve_verification_failed'}));
+  process.exitCode=1;
 }
