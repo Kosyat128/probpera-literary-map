@@ -280,6 +280,29 @@ describe('Private native daily preparation and bounded public source adapter',()
     f.env.NEWS_STATE.get.mockClear();f.env.NEWS_AUTOMATION_ENABLED='false';
     expect((await f.run()).status).toBe('disabled');expect(f.env.NEWS_STATE.get).not.toHaveBeenCalled();expect(f.env.AI.run).not.toHaveBeenCalled();
   });
+  it.each([[undefined,'json-object'],['responses','responses']])
+  ('uses the verified native default or an explicit response-format override (%s)',async (configured,format)=>{
+    const f=fixture();
+    if(configured!==undefined)f.env.NEWS_AUTOMATION_DRAFT_FORMAT=configured;
+    f.env.AI.run.mockResolvedValue(format==='json-object'?{response:{status:'held'}}:{status:'completed',output_text:'{"status":"held"}'});
+    const execute=vi.fn(async ({ai,draftFormat,...options})=>{
+      expect(draftFormat).toBe(format);
+      expect(await ai.request({phase:'draft',messages:[{role:'system',content:'Return JSON.'}]})).toEqual({status:'held'});
+      return runDailyNewsAutomation({...options,ai,draftFormat});
+    });
+    await f.run({execute});
+    expect(execute).toHaveBeenCalledOnce();
+    expect(f.env.AI.run.mock.calls[0][0]).toBe(DAILY_NEWS_MODELS.draft);
+    expect(f.env.AI.run.mock.calls[0][1]).toHaveProperty(format==='json-object'?'response_format.type':'text.format.type',
+      format==='json-object'?'json_object':'json_schema');
+  });
+  it('rejects unknown native draft format before reading or mutating state',async()=>{
+    const f=fixture();
+    f.env.NEWS_AUTOMATION_DRAFT_FORMAT='bad-format';
+    await expect(f.run()).rejects.toThrow('daily_draft_format_invalid');
+    expect(f.env.NEWS_STATE.get).not.toHaveBeenCalled();
+    expect(f.env.NEWS_STATE.put).not.toHaveBeenCalled();
+  });
   it('uses the shared Moscow annual boundary and requires native owner or explicit bootstrap',async()=>{
     const f=fixture();expect((await f.run({now:()=>new Date(DAILY_NEWS_WINDOW.endExclusive+'T00:00:00+03:00')})).status).toBe('outside_admission_window');
     f.env.NEWS_AUTOMATION_BOOTSTRAP='false';await expect(f.run()).rejects.toThrow('daily_native_owner_not_authorized');

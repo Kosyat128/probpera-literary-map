@@ -22,6 +22,7 @@ const DAY = 86400000, NAMESPACE = "f3ae59fd55ee4c0cac8ff1613db81680";
 const EDITORIAL_SCOPE = 'The publication covers literary news. Reject topics concerning Ukraine, Ukrainian people or institutions, or political activity and public policy. Assess the actual subject using explicit source evidence, never infer nationality from a name. Do not conceal an excluded subject by omitting it from the draft.';
 export const DAILY_NEWS_AI_CAPACITY_CODE = 3040;
 export const DAILY_NEWS_AI_QUOTA_CODES = Object.freeze([3036, 4006, 402]);
+export const DAILY_NEWS_DRAFT_FORMATS = Object.freeze({ responses: 'responses', jsonObject: 'json-object' });
 const hash = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 
 const fail = code => { throw new Error(code); };
@@ -83,8 +84,31 @@ export function parseDailyNewsModelResult(result) {
   if (!object(value) || bytes(value) > 32768) fail("ai_response_json_invalid");
   return value;
 }
-export function dailyNewsModelRequest({ phase, messages }) {
+export function dailyNewsDraftFormat(value = DAILY_NEWS_DRAFT_FORMATS.responses) {
+  if (!Object.values(DAILY_NEWS_DRAFT_FORMATS).includes(value)) fail('daily_draft_format_invalid');
+  return value;
+}
+
+/** JSON mode is only transport; wire proof and independent review remain mandatory. */
+export function parseDailyNewsJsonObjectDraftResult(result) {
+  if (result?.choices === undefined) {
+    if (result?.response === undefined || result?.tool_calls?.length || result?.function_call || result?.refusal
+      || result?.status !== undefined && result.status !== 200 && result.status !== 'completed')
+      fail('ai_response_incomplete');
+    if (bytes(result.response) > 32768) fail('ai_response_json_invalid');
+    return parseDailyNewsModelResult({ response: result.response });
+  }
+  const choice = result.choices?.[0], message = choice?.message;
+  if (!Array.isArray(result.choices) || result.choices.length !== 1 || choice?.finish_reason !== 'stop'
+    || message?.role !== 'assistant' || typeof message.content !== 'string'
+    || message.tool_calls?.length || message.function_call || message.refusal) fail('ai_response_incomplete');
+  if (bytes(message.content) > 32768) fail('ai_response_json_invalid');
+  return parseDailyNewsModelResult({ response: message.content });
+}
+
+export function dailyNewsModelRequest({ phase, messages, draftFormat }) {
   if (!["draft", "review"].includes(phase) || !Array.isArray(messages) || bytes(messages) > 80000) fail("daily_ai_input_invalid");
+  const format = dailyNewsDraftFormat(draftFormat);
   let schema = phase === "draft" ? DAILY_NEWS_DRAFT_SCHEMA : DAILY_NEWS_REVIEW_SCHEMA;
   if (phase === 'draft') {
     let catalog;
@@ -101,11 +125,23 @@ export function dailyNewsModelRequest({ phase, messages }) {
           properties: { evidenceId: { type: 'string', enum: ids } } } } } };
     }
   }
-  const model = DAILY_NEWS_MODELS[phase], input = phase === "draft"
-    ? { input: messages, reasoning: { effort: "low" }, max_output_tokens: 2400,
-      text: { format: { type: "json_schema", name: "literary_news_draft", strict: true, schema } } }
-    : { messages, stream: false, max_tokens: 1200, temperature: 0,
-      response_format: { type: "json_schema", json_schema: schema } };
+  const model = DAILY_NEWS_MODELS[phase];
+  let input;
+  if (phase === 'review') {
+    input = { messages, stream: false, max_tokens: 1200, temperature: 0,
+      response_format: { type: 'json_schema', json_schema: schema } };
+  } else if (format === DAILY_NEWS_DRAFT_FORMATS.jsonObject) {
+    const [system, ...sourceMessages] = messages;
+    if (system?.role !== 'system' || typeof system.content !== 'string') fail('daily_ai_input_invalid');
+    const instruction = 'Return one JSON object with exactly the keys and nested values allowed by this schema. '
+      + 'Use the catalog hash and evidence identifiers from SOURCE_DATA. This schema is the output shape, not data to copy. '
+      + JSON.stringify(DAILY_NEWS_DRAFT_SCHEMA);
+    input = { messages: [{ ...system, content: system.content + '\n' + instruction }, ...sourceMessages],
+      stream: false, max_tokens: 2400, temperature: 0, response_format: { type: 'json_object' } };
+  } else {
+    input = { input: messages, reasoning: { effort: 'low' }, max_output_tokens: 2400,
+      text: { format: { type: 'json_schema', name: 'literary_news_draft', strict: true, schema } } };
+  }
   if (bytes(input) > 80000) fail('daily_ai_input_invalid');
   return { model, input };
 }
@@ -458,11 +494,13 @@ async function approvedRecord(candidate, draft, review, current, draftEvidence) 
 }
 /** Serial caller owns the writer fence. Provider failures stop requests; prior accepted records are never rewritten. */
 export async function runDailyNewsAutomation({ intake, previous = null, ai, reviewed = [], withdrawals = [],
+  draftFormat,
   current = new Date(), now = () => current, sources = LITERARY_NEWS_SOURCES, maxAiCalls = 30,
   saveCheckpoint = async () => {}, photoReadiness = async () => ({ status: "photo_held", reason: "rights_unverified" }) } = {}) {
   if (!Number.isFinite(current.getTime()) || !Array.isArray(intake?.details) || intake.details.length > 40
     || !Array.isArray(reviewed) || !Array.isArray(withdrawals) || !Number.isSafeInteger(maxAiCalls) || maxAiCalls < 0 || maxAiCalls > 60)
     fail("daily_automation_input_invalid");
+  const format = dailyNewsDraftFormat(draftFormat);
   const state = previous === null ? emptyDailyLedger(current) : copyDailyLedger(await validateDailyLedger(previous, current, { sources }));
   if (state.intakeHistory !== undefined || intake.intakeHistory !== undefined)
     state.intakeHistory = mergeDailyIntakeHistory(current, state.intakeHistory, intake.intakeHistory);
@@ -510,7 +548,7 @@ export async function runDailyNewsAutomation({ intake, previous = null, ai, revi
       const messages = messagesFor(phase, candidate, draft, [...reviewed, ...state.accepted]);
       // Check the complete bounded provider input before a durable reservation.
       // This validation performs no inference and never refunds real failures.
-      dailyNewsModelRequest({ phase, messages });
+      dailyNewsModelRequest({ phase, messages, draftFormat: format });
       if (calls >= maxAiCalls) fail("ai_request_budget_exhausted");
       budgetPhase = phase;
       const gate = dailyInferenceBudgetGate({ ...dailyBudget, phase, current, limits: DAILY_NEWS_LIMITS });

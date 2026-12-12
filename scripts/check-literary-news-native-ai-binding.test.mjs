@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { convertV4MiniflareOptions } from 'miniflare';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { checkNativeNewsAiBinding as check, nativeAiProbeRuntimeOptions,
   startNativeAiProbeSession, buildNativeAiProbeWorker } from './check-literary-news-native-ai-binding.mjs';
 import { createNativeAiProbeWorker } from './workers/literary-news-native-ai-probe-worker.mjs';
+import { createNativeAiPositiveProbeWorker } from './workers/literary-news-native-ai-positive-probe-worker.mjs';
 import { createPreparationBindingAi as sharedAdapter } from './lib/literary-news-preparation-binding-ai.mjs';
 import { createPreparationBindingAi as productionAdapter } from './workers/literary-news-preparation-worker.mjs';
 import { NATIVE_AI_PROBE_URL, nativeAiProbeReport, NATIVE_AI_PROBE_CATALOG,
@@ -32,6 +33,50 @@ function fixture() {
 }
 
 describe('Genuine native AI binding readiness with explicitly intended Actions authentication', () => {
+  it('uses the production JSON draft and independent review for the default workflow canary', async () => {
+    const f = fixture();
+    const worker = createNativeAiPositiveProbeWorker();
+    f.runtime.dispatchFetch.mockImplementation((url, options) => worker.fetch(new Request(url, options), { AI: { run: f.run } }));
+    f.run.mockReset().mockImplementation(async (model, input) => {
+      const { SOURCE_DATA, draft } = JSON.parse(input.messages[1].content);
+      if (model === DAILY_NEWS_MODELS.draft) {
+        expect(draft).toBeUndefined();
+        expect(input.response_format).toEqual({ type: 'json_object' });
+        const { protocolVersion, catalogSha256, spans } = SOURCE_DATA.evidenceCatalog;
+        const id = spans[0].id;
+        return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify({
+          protocolVersion, catalogSha256, status: 'draft', reason: '', category: 'releases',
+          eventIdentity: 'ink lantern paper moon novel release', literaryEvidenceId: id, facts: [{ evidenceId: id }],
+          title: { ru: 'Ink Lantern Press выпустило роман Paper Moon', en: 'Ink Lantern Press released Paper Moon' },
+          summary: { ru: 'Роман написала Элин Вейл.', en: 'The novel was written by Elin Vale.' },
+        }) } }] };
+      }
+      expect(model).toBe(DAILY_NEWS_MODELS.review);
+      expect(input.response_format.json_schema).toEqual(DAILY_NEWS_REVIEW_SCHEMA);
+      expect(draft.facts[0].quote).toContain('Ink Lantern Press');
+      return { response: { accepted: true, literaryTopic: true, categoryMatches: true, translationsMatch: true,
+        titleSupported: true, summarySupported: true, publicationDateMatches: true, duplicateOf: null,
+        unsupportedClaims: [], factChecks: [{ factIndex: 0, supported: true }] } };
+    });
+    await expect(check({ ...credentials, ...f, positive: true })).resolves.toEqual({ ...nativeAiProbeReport(), acceptedSynthetic: true });
+    expect(f.createRuntime).toHaveBeenCalledExactlyOnceWith('PRIVATE_PREVIEW_CONNECTION', { positive: true });
+    expect(f.run).toHaveBeenCalledTimes(2);
+  });
+  it('fails the positive gate if the acceptance proof is absent', async () => {
+    const f = fixture();
+    f.runtime.dispatchFetch.mockResolvedValue(Response.json(nativeAiProbeReport()));
+    await expect(check({ ...credentials, ...f, positive: true })).rejects.toThrow('native_ai_probe_report_unconfirmed');
+  });
+  it('starts the real positive bundle in workerd with no provider credentials', async () => {
+    const runtime = new Miniflare(convertV4MiniflareOptions({ name: 'isolated-ai-positive-canary-test', modules: true,
+      script: await buildNativeAiProbeWorker({ positive: true }), compatibilityDate: '2025-04-28',
+      compatibilityFlags: ['nodejs_compat'], cf: false }));
+    try {
+      const response = await runtime.dispatchFetch(NATIVE_AI_PROBE_URL, { method: 'POST' });
+      expect(response.status).toBe(503);
+      await expect(response.json()).resolves.toEqual({ code: 'daily_ai_binding_missing', stage: 'configuration' });
+    } finally { await runtime.dispose(); }
+  });
   it('passes only the explicitly intended auth and AI binding to the real remote session factory', async () => {
     const startRemoteProxySession = vi.fn(async () => ({ ready: Promise.resolve() }));
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ success: true, result: { subdomain: 'existing-account' } })));

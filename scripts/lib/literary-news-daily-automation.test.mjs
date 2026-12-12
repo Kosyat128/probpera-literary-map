@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { checkedDailyCandidate, createDailyNewsStorageClient, createDailyWorkersAiClient, emptyDailyLedger,
+import { checkedDailyCandidate, createDailyNewsStorageClient, createDailyWorkersAiClient, dailyNewsModelRequest, emptyDailyLedger,
   mergeDailyLedgers, runDailyNewsAutomation, syncDailyNewsAutomation, validateDailyNodeOwner } from "./literary-news-daily-automation.mjs";
 import { DAILY_NEWS_PROFILE_KEY, DAILY_NEWS_LEDGER_KEY, DAILY_NEWS_WINDOW, DAILY_NEWS_MODELS,
   dailyNewsDigest, dailyRecordHashPayload, makeDailyApprovedPayload, validateDailyApprovedPayload } from "./literary-news-daily-profile.mjs";
 import { LITERARY_NEWS_SOURCES } from "./literary-news-sources.mjs";
 import { referencedDraftFixture } from './literary-news-evidence.test-fixture.mjs';
 import { ensureUtcInferenceBudget } from './literary-news-utc-inference-budget.mjs';
+import { createPreparationBindingAi } from './literary-news-preparation-binding-ai.mjs';
 
 const current = new Date("2026-09-29T12:00:00Z"), accountId = "a".repeat(32), apiToken = "isolated-token";
 const sources = [{ id: "fixture", name: "Literary Fixture", url: "https://source.example/news/", language: "en",
@@ -40,6 +41,54 @@ function aiFixture({ mutateDraft, mutateReview, intercept } = {}) {
 function options(details, ai = aiFixture(), extra = {}) {
   return { intake: { schemaVersion: 2, contract: "literary-news-daily-intake-v2", details }, current, sources, ai, ...extra };
 }
+
+describe('same-model JSON object draft transport', () => {
+  const draftFormat = 'json-object';
+  const messages = [{ role: 'system', content: 'Produce a grounded draft.' },
+    { role: 'user', content: '{"SOURCE_DATA":{"title":"Source-owned text"}}' }];
+
+  it('adds a bounded schema only to the trusted system message and leaves the reviewer unchanged', () => {
+    const snapshot = structuredClone(messages);
+    const request = dailyNewsModelRequest({ phase: 'draft', messages, draftFormat });
+    expect(messages).toEqual(snapshot);
+    expect(request.model).toBe(DAILY_NEWS_MODELS.draft);
+    expect(request.input).toMatchObject({ max_tokens: 2400, stream: false, response_format: { type: 'json_object' } });
+    expect(request.input.messages[0].content).toContain('"additionalProperties":false');
+    expect(request.input.messages[0].content).not.toContain('Source-owned text');
+    expect(request.input.messages[1]).toEqual(snapshot[1]);
+    expect(() => dailyNewsModelRequest({ phase: 'draft', messages: [{ role: 'system', content: 'a'.repeat(79500) }], draftFormat }))
+      .toThrow('daily_ai_input_invalid');
+    expect(dailyNewsModelRequest({ phase: 'review', messages, draftFormat })).toEqual(dailyNewsModelRequest({ phase: 'review', messages }));
+  });
+
+  it('admits only locally grounded JSON with separate Llama approval while retaining byte-identical proof/cache', async () => {
+    const classic = await runDailyNewsAutomation(options([detail(0)]));
+    const run = vi.fn(async (model, input) => model === DAILY_NEWS_MODELS.draft
+      ? { response: referencedDraftFixture(draft(0), input.messages) }
+      : { response: review() });
+    const json = await runDailyNewsAutomation(options([detail(0)], createPreparationBindingAi({ run }, { draftFormat }), { draftFormat }));
+    expect(run.mock.calls.map(([model]) => model)).toEqual([DAILY_NEWS_MODELS.draft, DAILY_NEWS_MODELS.review]);
+    expect(json.profile).toEqual(classic.profile);
+    expect(json.state.reviewCache).toEqual(classic.state.reviewCache);
+    expect(json.report.utcInferenceBudget.reservedCalls).toBe(2);
+  });
+
+  it.each(['missing field', 'nonexistent reference', 'wrong catalog', 'extra field'])('does not send invalid JSON to review (%s)', async failure => {
+    const run = vi.fn(async (model, input) => {
+      expect(model).toBe(DAILY_NEWS_MODELS.draft);
+      const wire = referencedDraftFixture(draft(0), input.messages);
+      if (failure === 'missing field') delete wire.catalogSha256;
+      if (failure === 'nonexistent reference') wire.literaryEvidenceId = 'e999';
+      if (failure === 'wrong catalog') wire.catalogSha256 = 'f'.repeat(64);
+      if (failure === 'extra field') wire.artificialApproval = true;
+      return { response: JSON.stringify(wire) };
+    });
+    const json = await runDailyNewsAutomation(options([detail(0)], createPreparationBindingAi({ run }, { draftFormat }), { draftFormat }));
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(json.profile.records).toEqual([]);
+    expect(json.report.held).toMatchObject([{ reason: 'daily_draft_ungrounded' }]);
+  });
+});
 
 describe('durable UTC reservations alongside the unchanged Moscow budget', () => {
   it('blocks the old 80+40 rollover and resumes only after provider midnight without resetting Moscow counters', async () => {
