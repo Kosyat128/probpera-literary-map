@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { Buffer } from 'node:buffer';
 import worker,{runDeliveryTick,DELIVERY_WINDOW,checkedDeliveryDueRows,checkedDeliveryDayStatus,
   createDeliverySupabaseFetch,boundedDeliveryResponse,LiteraryNewsDeliveryCoordinator,
-  scheduleNativeNewsDelivery,runDeliveryCaptureTick,captureNativeNewsOncePerHour} from './literary-news-delivery-worker.mjs';
+  scheduleNativeNewsDelivery,scheduleNextNativeNewsAlarm,runDeliveryCaptureTick,captureNativeNewsOncePerHour,
+  mixedNativeNewsJobs} from './literary-news-delivery-worker.mjs';
 import {makeDeliveryMediaIndex,DELIVERY_MEDIA_INDEX_KEY,DELIVERY_MEDIA_BYTES_PREFIX} from '../lib/literary-news-delivery-media-profile.mjs';
 import {prepareNewsPost,newsPostKey,newsSemanticRevision} from '../lib/literary-news-social.mjs';
 import {mediaByteHash} from '../lib/literary-news-media-policy.mjs';
@@ -18,7 +19,7 @@ const item=id=>({id,eventKey:id,verification:'confirmed',kind:'news',category:'r
 const row=(id,extra={})=>({id:1,entity_id:newsPostKey(id,{...destination,mode:'on'}),metadata:{key:newsPostKey(id,{...destination,mode:'on'}),newsId:id,
  destination:{platform:'telegram',id:destination.id},status:'pending',originalAdmission:now.toISOString(),
  prepared:{temporal:{kind:'news',eventDate:'2026-09-29',publishedAt:now.toISOString(),verifiedAt:now.toISOString()},media:{assetId:'unknown'}},...extra}});
-async function fixture({rows=[],status=day(),control={mode:'on',paused:false,historyReconciled:true},rpcError=null,index,feedRecords}={}){
+async function fixture({rows=[],status=day(),control={mode:'on',paused:false,historyReconciled:true},rpcError=null,index,feedRecords,current=now}={}){
  const state=new Map();let seq=1;
  state.set(`destination:telegram:${destination.id}`,{id:seq,state:control});
  for(const value of rows){
@@ -31,18 +32,25 @@ async function fixture({rows=[],status=day(),control={mode:'on',paused:false,his
  const client={rpc:vi.fn(async name=>rpcError?{error:{code:'PGRST202'},status:404}:{data:name==='literary_news_delivery_day_status'?status:
    [...state].filter(([key,value])=>key.startsWith('post:')&&['pending','correction_pending','inflight'].includes(value.state.status))
      .slice(0,20).map(([entity_id,value])=>({id:value.id,entity_id,metadata:structuredClone(value.state)})),error:null,status:200})};
- const registry=index||await makeDeliveryMediaIndex({assets:[],downloadHosts:[],uploads:[],generatedAt:now.toISOString()});
+ const registry=index||await makeDeliveryMediaIndex({assets:[],downloadHosts:[],uploads:[],generatedAt:current.toISOString()});
  const env={NEWS_DELIVERY_ENABLED:'true',SUPABASE_URL:'https://worker-fixture.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'isolated-key',TELEGRAM_BOT_TOKEN:'isolated-token',
    NEWS_STATE:{get:vi.fn(async(key,type)=>key===DELIVERY_MEDIA_INDEX_KEY?JSON.stringify(registry):null)}};
  const dispatch=vi.fn(async()=>[]);
  const representativeFeed=await buildPublishedNewsFeed({records:feedRecords??rows.map(value=>({...item(value.metadata.newsId),...value.metadata.prepared.temporal})),
-   withdrawals:[],state:pendingNewsSourceState(),current:now,release:'a'.repeat(40)});
- const options={env,now:()=>now,createClientImpl:()=>client,storeFactory:()=>store,dispatchImpl:dispatch,fetchFeedImpl:async()=>representativeFeed};
+   withdrawals:[],state:pendingNewsSourceState(),current,release:'a'.repeat(40)});
+ const options={env,now:()=>current,createClientImpl:()=>client,storeFactory:()=>store,dispatchImpl:dispatch,fetchFeedImpl:async()=>representativeFeed};
  const run=()=>runDeliveryTick(options),capture=overrides=>runDeliveryCaptureTick({...options,...overrides});
  return{env,store,client,dispatch,run,capture,state};
 }
 
 describe('Private native delivery cron boundary',()=>{
+ it('prioritizes an editorial create over queued editions and preserves a correction slot',()=>{
+   const auto=row('reserve-gutenberg-'+'a'.repeat(32)).metadata;
+   const editorial=row('editorial-book',{originalAdmission:new Date(now.getTime()+1000).toISOString()}).metadata;
+   const correction=row('previous',{remoteId:'42'}).metadata;
+   expect(mixedNativeNewsJobs([auto,correction,editorial])).toEqual([editorial,correction]);
+   expect(mixedNativeNewsJobs([auto,editorial])).toEqual([editorial,auto]);
+ });
  it('captures once per hour across new callers, recovers missed :00 ticks and retries failed capture',async()=>{
    const rows=new Map(),storage={get:async key=>rows.get(key),put:async(key,value)=>rows.set(key,value)};
    const capture=vi.fn(async()=>({status:'admissions_captured',capturedCandidates:4,deliveredThisRun:0}));
@@ -93,12 +101,47 @@ describe('Private native delivery cron boundary',()=>{
    const fetchImpl=vi.fn();expect((await runDeliveryTick({env:{},now:()=>now,fetchImpl})).status).toBe('disabled');
    expect((await worker.fetch(new Request('https://arbitrary.example/send'))).status).toBe(404);expect(fetchImpl).not.toHaveBeenCalled();
  });
- it('uses the exact inclusive/exclusive Moscow year window',async()=>{
-   const env={NEWS_DELIVERY_ENABLED:'true'};
-   expect((await runDeliveryTick({env,now:()=>new Date(Date.parse(DELIVERY_WINDOW.start)-1)})).status).toBe('outside_authorized_window');
-   expect((await runDeliveryTick({env,now:()=>new Date(DELIVERY_WINDOW.start)})).status).toBe('outside_publication_hours');
-   expect((await runDeliveryTick({env,now:()=>new Date(Date.parse(DELIVERY_WINDOW.start)+8*3600000)})).code).toBe('delivery_credentials_missing');
-   expect((await runDeliveryTick({env,now:()=>new Date(DELIVERY_WINDOW.end)})).status).toBe('outside_authorized_window');
+ it('retains the original Moscow start and publication hours without a delivery expiry',async()=>{
+   const env={NEWS_DELIVERY_ENABLED:'true'},fetchImpl=vi.fn(),createClientImpl=vi.fn();
+   expect(DELIVERY_WINDOW).toEqual({start:'2026-09-29T00:00:00+03:00',end:null});
+   for(const invocation of ['capture','dispatch']){
+     const run=date=>runDeliveryTick({env,invocation,now:()=>new Date(date),fetchImpl,createClientImpl});
+     expect((await run(Date.parse(DELIVERY_WINDOW.start)-1)).status).toBe('outside_authorized_window');
+     expect((await run(DELIVERY_WINDOW.start)).status).toBe('outside_publication_hours');
+     expect((await run('2026-09-29T08:00:00+03:00')).code).toBe('delivery_credentials_missing');
+     for(const date of ['2027-09-30T00:00:00+03:00','2030-01-02T07:59:59+03:00','2030-01-02T23:00:00+03:00'])
+       expect((await run(date)).status).toBe('outside_publication_hours');
+     for(const date of ['2027-09-30T08:00:00+03:00','2030-01-02T22:59:59+03:00'])
+       expect((await run(date)).code).toBe('delivery_credentials_missing');
+   }
+   expect(fetchImpl).not.toHaveBeenCalled();expect(createClientImpl).not.toHaveBeenCalled();
+ });
+ it.each(['2027-09-30T06:00:00Z','2030-01-02T05:00:00Z'])
+   ('captures and dispatches a verified reviewed record after the former delivery expiry: %s',async timestamp=>{
+     const current=new Date(timestamp),editorialDay=timestamp.slice(0,10);
+     const record={...item('ongoing-reviewed'),eventDate:editorialDay,publishedAt:timestamp,verifiedAt:timestamp};
+     const prepared=await prepareNewsPost(record,{id:'verified-fixture',release:'a'.repeat(40)},'telegram');
+     const status={editorialDay,timeZone:'Europe/Moscow',acknowledgedCreates:0,acknowledgedPhotoCreates:0,
+       freshCreates:0,freshPhotoCreates:0,legacyReceiptsWithUnknownFirstDate:0,minimum:8,maximum:10,deficitToMinimum:8};
+     const f=await fixture({current,status,feedRecords:[record],rows:[row(record.id,{prepared,originalAdmission:timestamp})]});
+     expect(await f.capture()).toMatchObject({status:'admissions_captured',capturedCandidates:1,deliveredThisRun:0,heartbeatRecorded:true});
+     expect(f.dispatch).not.toHaveBeenCalled();
+     expect(await f.run()).toMatchObject({status:'daily_target_deficit',eligibleJobs:1,selectedJobs:1,attemptedJobs:1,
+       dayStatus:status,heartbeatRecorded:true});
+     expect(f.dispatch).toHaveBeenCalledOnce();expect(f.dispatch.mock.calls[0][0].jobs[0].newsId).toBe(record.id);
+     expect(f.state.get(`destination:telegram:${destination.id}`).state).toEqual({mode:'on',paused:false,historyReconciled:true});
+   });
+ it('keeps the durable timer active across the former expiry and future nightly closures',async()=>{
+   const storage={setAlarm:vi.fn(),deleteAlarm:vi.fn()},env={NEWS_DELIVERY_ENABLED:'true'};
+   for(const [current,nextDispatchAt,expected] of [
+     ['2027-09-29T19:30:00Z','2027-09-29T21:15:00Z','2027-09-30T05:00:00Z'],
+     ['2027-09-30T05:00:00Z','2027-09-30T06:45:00Z','2027-09-30T06:45:00Z'],
+     ['2030-12-31T19:30:00Z','2030-12-31T21:15:00Z','2031-01-01T05:00:00Z'],
+   ]){
+     await scheduleNextNativeNewsAlarm(storage,env,{status:'daily_target_deficit',nextDispatchAt},new Date(current));
+     expect(storage.setAlarm).toHaveBeenLastCalledWith(Date.parse(expected));
+   }
+   expect(storage.setAlarm).toHaveBeenCalledTimes(3);expect(storage.deleteAlarm).not.toHaveBeenCalled();
  });
  it.each([
    [{mode:'off',historyReconciled:true},'destination_mode_not_on'],

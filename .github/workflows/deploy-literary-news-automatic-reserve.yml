@@ -1,0 +1,65 @@
+name: Deploy the independent literary news reserve
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_main_sha:
+        description: Exact reviewed main commit
+        required: true
+        type: string
+      verify_only:
+        description: Read installed settings and latest result without deploying
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: literary-news-automatic-reserve-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'Kosyat128/probpera-literary-map' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Verify the independent collection and its source contracts
+        if: ${{ !inputs.verify_only }}
+        run: npx vitest run scripts/lib/literary-news-automatic-reserve.test.mjs scripts/sync-literary-news-automatic-reserve.test.mjs scripts/lib/literary-news-reserve-gutenberg.test.mjs scripts/lib/literary-news-reserve-standard-ebooks.test.mjs scripts/lib/literary-news-reserve-librivox.test.mjs scripts/workers/literary-news-automatic-reserve-worker.test.mjs
+      - name: Verify the reviewed commit and live reader before enabling the collector
+        if: ${{ !inputs.verify_only }}
+        env:
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          [[ "$EXPECTED_MAIN_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$GITHUB_SHA" == "$EXPECTED_MAIN_SHA" && "$(git rev-parse HEAD)" == "$EXPECTED_MAIN_SHA" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq '.sha')" == "$EXPECTED_MAIN_SHA" ]]
+          node scripts/verify-literary-news-live.mjs --expected-head "$EXPECTED_MAIN_SHA"
+          node node_modules/wrangler/bin/wrangler.js deploy --dry-run --config scripts/wrangler.literary-news-automatic-reserve.jsonc --outdir .tmp/literary-reserve-verified
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq '.sha')" == "$EXPECTED_MAIN_SHA" ]]
+          node node_modules/wrangler/bin/wrangler.js deploy --config scripts/wrangler.literary-news-automatic-reserve.jsonc --var NEWS_AUTOMATIC_RESERVE_ENABLED:true
+      - name: Verify the independent schedule and inspect its stored profile
+        env:
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          [[ "$EXPECTED_MAIN_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$GITHUB_SHA" == "$EXPECTED_MAIN_SHA" && "$(git rev-parse HEAD)" == "$EXPECTED_MAIN_SHA" ]]
+          node scripts/verify-literary-news-automatic-reserve.mjs

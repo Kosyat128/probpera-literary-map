@@ -6,7 +6,8 @@ import { buildPublishedNewsFeed, newsDigest, newsSnapshotPayload } from '../lib/
 import { pendingNewsSourceState } from '../lib/literary-news-state.mjs';
 import { newsPostKey, prepareNewsPost, reconcileNewsSnapshot } from '../lib/literary-news-social.mjs';
 import { currentNativeNewsDueRows, fetchNativeNewsAdmissionFeed, NATIVE_NEWS_ADMISSION_FEED_URL, selectNativeNewsAdmissionIds,
-  selectNativeNewsReserveIds, NATIVE_NEWS_RESERVE_MAX_ITEMS } from '../lib/literary-news-native-admissions.mjs';
+  selectNativeNewsAdmissionLanes, selectNativeNewsReserveIds, NATIVE_NEWS_ADMISSION_MAX_ITEMS,
+  NATIVE_NEWS_RESERVE_MAX_ITEMS } from '../lib/literary-news-native-admissions.mjs';
 import { planNewsCapture, completedNewsCaptureProgress } from '../lib/literary-news-capture-progress.mjs';
 import { makeDeliveryMediaIndex, DELIVERY_MEDIA_INDEX_KEY } from '../lib/literary-news-delivery-media-profile.mjs';
 
@@ -18,6 +19,8 @@ const item = (id, publishedAt = current.toISOString(), extra = {}) => ({ id, eve
   title: { ru: 'Издатель представил книгу', en: 'Publisher presented a book' },
   summary: { ru: `Издатель сообщил о книге ${id}. Подтвержденное описание сохраняется полностью.`, en: `Publisher announced book ${id}. The confirmed description is retained in full.` },
   source: { name: 'Isolated publisher fixture', url: `https://publisher.example/books/${id}`, language: 'en' }, ...extra });
+const automatic = (index, publishedAt = current.toISOString()) =>
+  item(`reserve-librivox-${index.toString(16).padStart(32, '0')}`, publishedAt);
 const completeFeed = (records = [], at = current, withdrawals = []) => buildPublishedNewsFeed({ records, withdrawals,
   current: at, release, timeZone: 'Europe/Moscow', state: pendingNewsSourceState() });
 function publicResponse(feed, { url = NATIVE_NEWS_ADMISSION_FEED_URL, raw, headers = {}, status = 200 } = {}) {
@@ -194,6 +197,63 @@ describe('bounded fresh reserve beyond the normal 24 admissions', () => {
     const feed={items:records};
     expect(selectNativeNewsReserveIds(feed,current)).toEqual(['last-fresh']);
     expect(selectNativeNewsReserveIds(feed,new Date(current.getTime()+1))).toEqual([]);
+  });
+
+  it('fills only spare primary seats and rotates a large automatic tail around the protected regular seats', () => {
+    const ordinary = Array.from({length:28}, (_,index) => item(`ordinary-${index}`, '2026-10-01'));
+    const editions = Array.from({length:14}, (_,index) => automatic(index));
+    const small = selectNativeNewsAdmissionLanes({items:[...editions,...ordinary.slice(0,20)]}, current);
+    expect(small.primary).toEqual([...ordinary.slice(0,20), ...editions.slice(0,4)].map(({id})=>id));
+    expect(small.reserve).toHaveLength(NATIVE_NEWS_RESERVE_MAX_ITEMS);
+    const feed = {items:[...editions,...ordinary]};
+    const seen = new Set();
+    for (let hour=0; hour<4; hour++) {
+      const start = new Date(current.getTime()+hour*3600000);
+      const result = selectNativeNewsAdmissionLanes(feed, start);
+      expect(result.primary).toEqual(ordinary.slice(0,NATIVE_NEWS_ADMISSION_MAX_ITEMS).map(({id})=>id));
+      expect(result.reserve.slice(0,4)).toEqual(ordinary.slice(24).map(({id})=>id));
+      expect(result.reserve).toHaveLength(NATIVE_NEWS_RESERVE_MAX_ITEMS);
+      expect(new Set([...result.primary,...result.reserve]).size).toBe(32);
+      expect(selectNativeNewsAdmissionLanes(feed,new Date(start.getTime()+300000))).toEqual(result);
+      for (const id of result.reserve.slice(4)) seen.add(id);
+    }
+    expect(seen).toEqual(new Set(editions.map(({id})=>id)));
+  });
+
+  it('captures previously unseen automatic candidates after the earlier slice is sent and retains both proof and receipts', async () => {
+    const editions = Array.from({length:40}, (_,index) => automatic(index));
+    const feed = await completeFeed(editions), fixture = await tickFixture(feed);
+    const first = selectNativeNewsAdmissionLanes(feed, current);
+    const admitted = [...first.primary,...first.reserve];
+    let progress = {schemaVersion:1,entries:[]};
+    for (let attempt=0;attempt<8;attempt++) {
+      expect(await fixture.capture({captureProgress:progress,saveCaptureProgress:value=>{progress=value;}}))
+        .toMatchObject({capturedCandidates:4,newAdmissions:4,deliveredThisRun:0});
+    }
+    const sentKey = newsPostKey(first.reserve[0],destination);
+    const sentState = fixture.store.rows.get(sentKey).state;
+    fixture.store.seed(sentKey,{...sentState,status:'sent_current',remoteId:'91',
+      acknowledgedRevision:sentState.desiredRevision,firstAcknowledgedAt:current.toISOString()});
+    const sentReceipt = structuredClone(fixture.store.rows.get(sentKey));
+    const next = new Date(current.getTime()+3600000);
+    const refreshedFeed = await completeFeed(editions,next), nextLanes = selectNativeNewsAdmissionLanes(refreshedFeed,next);
+    const previousPosts = new Set(admitted);
+    const newIds = nextLanes.reserve.filter(id=>!previousPosts.has(id));
+    expect(newIds).toHaveLength(8);
+    for (let attempt=0;attempt<8;attempt++) {
+      await fixture.capture({now:()=>next,fetchFeedImpl:async()=>refreshedFeed,
+        captureProgress:progress,saveCaptureProgress:value=>{progress=value;}});
+    }
+    expect(fixture.store.rows.get(sentKey)).toEqual(sentReceipt);
+    const unsent = newIds.map(id=>fixture.store.rows.get(newsPostKey(id,destination)));
+    expect(unsent.every(row=>row?.state?.status==='pending')).toBe(true);
+    expect(await currentNativeNewsDueRows(unsent,refreshedFeed)).toEqual(unsent);
+    const previousPending = fixture.store.rows.get(newsPostKey(first.reserve[1],destination));
+    expect(nextLanes.reserve).not.toContain(first.reserve[1]);
+    expect(previousPending.state.status).toBe('pending');
+    expect(await currentNativeNewsDueRows([previousPending],refreshedFeed)).toEqual([previousPending]);
+    expect(fixture.store.list).not.toHaveBeenCalled();
+    expect(fixture.fetchImpl.mock.calls.some(([url])=>/\/(?:sendMessage|sendPhoto)$/.test(String(url)))).toBe(false);
   });
 
   it('captures fresh reserve through the genuine public proof and preserves sent receipts when the cursor is replayed', async () => {

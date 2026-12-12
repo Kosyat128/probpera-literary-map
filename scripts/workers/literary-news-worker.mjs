@@ -4,6 +4,7 @@ import { resolveNewsTimeZone } from "../lib/literary-news-reviewed.mjs";
 import { buildPublishedNewsFeed,verifyPublishedNewsSnapshot } from "../lib/literary-news-publication.mjs";
 import { NEWS_SOURCE_STATE_KEY, NEWS_STATE_MAX_BYTES, parseNewsSourceState, pendingNewsSourceState } from "../lib/literary-news-state.mjs";
 import { NOBEL_PROFILE_KEY, nobelPublishedRecords, readNobelProfileText } from "../lib/literary-news-nobel-profile.mjs";
+import { AUTOMATIC_NEWS_RESERVE_KEY, automaticReservePublishedRecords } from '../lib/literary-news-automatic-reserve.mjs';
 import { DAILY_NEWS_PROFILE_KEY, DAILY_NEWS_LIMITS, dailyPublishedRecords, validateDailyNewsRecord } from '../lib/literary-news-daily-profile.mjs';
 import {newsJsonStream} from '../lib/literary-news-json.mjs';
 import {readNewsJsonArray} from '../lib/literary-news-json-reader.mjs';
@@ -96,6 +97,12 @@ async function buildNewsProjection(request, env, current) {
     if (stream !== null) approvedProfile.push(...await dailyPublishedRecords(await readDailyProfile(stream,current), current));
   } catch {
     console.warn(JSON.stringify({ event: 'literary_news_daily_profile_unavailable' }));
+  }
+  try {
+    const stream = await env.NEWS_STATE.get(AUTOMATIC_NEWS_RESERVE_KEY,'stream');
+    if (stream !== null) approvedProfile.push(...await automaticReservePublishedRecords(JSON.parse(await readNobelProfileText(new Response(stream))),current));
+  } catch {
+    console.warn(JSON.stringify({event:'literary_news_automatic_reserve_unavailable'}));
   }
   const timeZone = resolveNewsTimeZone(url.searchParams.get("timeZone"));
   try {

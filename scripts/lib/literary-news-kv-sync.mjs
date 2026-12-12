@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createHash } from "node:crypto";
 import limits from "../../data/news/contract.json" with { type: "json" };
 import { DAILY_NEWS_PROFILE_KEY, DAILY_NEWS_LIMITS } from "./literary-news-daily-profile.mjs";
+import { AUTOMATIC_NEWS_RESERVE_KEY, AUTOMATIC_NEWS_RESERVE_HEARTBEAT_KEY, AUTOMATIC_NEWS_RESERVE_MAX_BYTES } from './literary-news-automatic-reserve.mjs';
 export const NEWS_STATE_KEY = "literary-news:v1:source-state";
 export const NEWS_QUEUE_KEY = "literary-news:v1:held-queue";
 export const NEWS_GENERATION_KEY = "literary-news:v2:ingestion";
@@ -69,8 +70,12 @@ export function createNewsStorageClient({ accountId, apiToken, fetchImpl = fetch
   }
   const client = {
     async read(key) {
-      if (![NEWS_STATE_KEY, NEWS_QUEUE_KEY, NEWS_GENERATION_KEY, NEWS_APPROVED_PROFILE_KEY, DAILY_NEWS_PROFILE_KEY].includes(key)) throw new Error("Unexpected news storage key");
-      const { response, text } = await request(`/values/${encodeURIComponent(key)}`, {}, key === DAILY_NEWS_PROFILE_KEY ? DAILY_NEWS_LIMITS.profileBytes : MAX_BYTES);
+      if (![NEWS_STATE_KEY, NEWS_QUEUE_KEY, NEWS_GENERATION_KEY, NEWS_APPROVED_PROFILE_KEY, DAILY_NEWS_PROFILE_KEY,
+        AUTOMATIC_NEWS_RESERVE_KEY, AUTOMATIC_NEWS_RESERVE_HEARTBEAT_KEY].includes(key)) throw new Error("Unexpected news storage key");
+      const max = key === DAILY_NEWS_PROFILE_KEY ? DAILY_NEWS_LIMITS.profileBytes
+        : key === AUTOMATIC_NEWS_RESERVE_KEY ? AUTOMATIC_NEWS_RESERVE_MAX_BYTES
+        : key === AUTOMATIC_NEWS_RESERVE_HEARTBEAT_KEY ? 4096 : MAX_BYTES;
+      const { response, text } = await request(`/values/${encodeURIComponent(key)}`, {}, max);
       if (response.status === 404) {
         let payload;
         try { payload = JSON.parse(text); } catch { /* Invalid errors must fail closed. */ }
@@ -114,6 +119,8 @@ export function createNewsStorageClient({ accountId, apiToken, fetchImpl = fetch
       if (!response.ok || JSON.parse(text)?.success !== true) throw new Error("News generation commit unconfirmed");
     },
     async readApprovedProfile() { return client.read(NEWS_APPROVED_PROFILE_KEY); },
+    async readAutomaticNewsReserve() { return client.read(AUTOMATIC_NEWS_RESERVE_KEY); },
+    async readAutomaticNewsReserveHeartbeat() { return client.read(AUTOMATIC_NEWS_RESERVE_HEARTBEAT_KEY); },
     // Read-only: the collector cannot commit a daily profile or its private ledger.
     async readDailyApprovedProfile() { return client.read(DAILY_NEWS_PROFILE_KEY); },
     async writeApprovedProfile(value) {

@@ -3,20 +3,21 @@ import { randomUUID } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import configuration from '../../data/news/social-destinations.json' with { type: 'json' };
 import { createNewsRuntimeStore, dispatchNewsJob, newsPostKey,reconcileNewsSnapshot,scheduleNewsJobs } from '../lib/literary-news-social.mjs';
-import { currentNativeNewsDueRows, fetchNativeNewsAdmissionFeed, selectNativeNewsAdmissionIds } from '../lib/literary-news-native-admissions.mjs';
+import { currentNativeNewsDueRows, fetchNativeNewsAdmissionFeed, isAutomaticNewsReserveId, selectNativeNewsAdmissionIds } from '../lib/literary-news-native-admissions.mjs';
 import { fallbackUnsentNewsPhoto } from '../lib/literary-news-text-fallback.mjs';
 import { createNewsSocialTransport } from '../lib/literary-news-social-transport-core.mjs';
 import { NEWS_DAILY_TARGET, newsDeliveryPacingKey, newsDeliveryPublicationWindow } from '../lib/literary-news-pacing.mjs';
 import { newsAnnouncementEligible } from '../lib/literary-news-reviewed.mjs';
-import { DAILY_NEWS_WINDOW, dailyPublicationEpoch } from '../lib/literary-news-daily-profile.mjs';
+import { dailyPublicationEpoch } from '../lib/literary-news-daily-profile.mjs';
 import { trustedSupabaseOrigin } from '../lib/trusted-server-url.mjs';
 import { validatePreparedNewsMedia } from '../lib/literary-news-media-policy.mjs';
 import { DELIVERY_MEDIA_INDEX_KEY, DELIVERY_MEDIA_BYTES_PREFIX, DELIVERY_MEDIA_INDEX_MAX_BYTES,
   validateDeliveryMediaIndex, checkDeliveryMediaDescriptor, checkDeliveryMediaBytes } from '../lib/literary-news-delivery-media-profile.mjs';
 import { captureChangedNativeNews, planNewsCapture, completedNewsCaptureProgress } from '../lib/literary-news-capture-progress.mjs';
 
-export const DELIVERY_WINDOW = Object.freeze({start:DAILY_NEWS_WINDOW.start+'T00:00:00+03:00',
-  end:DAILY_NEWS_WINDOW.endExclusive+'T00:00:00+03:00'});
+// Delivery is ongoing from its original authorization date. The independent
+// dated AI admission/proof window does not terminate verified-news delivery.
+export const DELIVERY_WINDOW = Object.freeze({start:'2026-09-29T00:00:00+03:00',end:null});
 const dayOf = date => new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(date);
 const fail = code => { throw Error(code); };
 const safeCodes = new Set(['runtime_quota_exceeded','runtime_due_rpc_required','runtime_day_status_rpc_required',
@@ -90,11 +91,12 @@ export function rotatingNativeNewsCaptureIds(feed,current) {
   return ids.slice(group*DELIVERY_CAPTURE_LIMIT,(group+1)*DELIVERY_CAPTURE_LIMIT);
 }
 
-/** Preserve each group's existing admission-age order, while giving a new create
- * and a durable correction one slot each when both are available. */
+/** Preserve admission order within each lane and prefer editorial stories over
+ * the automatic editions. A durable correction keeps its own slot. */
 export function mixedNativeNewsJobs(jobs) {
   const ordered=scheduleNewsJobs(jobs),creates=ordered.filter(job=>!job.remoteId),corrections=ordered.filter(job=>job.remoteId);
-  return creates.length&&corrections.length?[creates[0],corrections[0]]:ordered.slice(0,DELIVERY_DISPATCH_LIMIT);
+  const orderedCreates=[...creates.filter(job=>!isAutomaticNewsReserveId(job.newsId)),...creates.filter(job=>isAutomaticNewsReserveId(job.newsId))];
+  return creates.length&&corrections.length?[orderedCreates[0],corrections[0]]:[...orderedCreates,...corrections].slice(0,DELIVERY_DISPATCH_LIMIT);
 }
 
 export async function boundedDeliveryResponse(response, maximum = 2 * 1024 * 1024) {
@@ -195,7 +197,7 @@ export async function runDeliveryTick({env,now=()=>new Date(),fetchImpl=fetch,cr
   const current=now(),runId=randomUUID(),base={runner:'native-cron',invocation,runId,startedAt:current.toISOString()};
   if(!['capture','dispatch'].includes(invocation))fail('delivery_runtime_failed');
   if(env?.NEWS_DELIVERY_ENABLED!=='true')return {...base,status:'disabled',deliveredThisRun:0};
-  if(current.getTime()<Date.parse(DELIVERY_WINDOW.start)||current.getTime()>=Date.parse(DELIVERY_WINDOW.end))
+  if(current.getTime()<Date.parse(DELIVERY_WINDOW.start))
     return {...base,status:'outside_authorized_window',deliveredThisRun:0};
   if(!newsDeliveryPublicationWindow(current).open)
     return {...base,status:'outside_publication_hours',deliveredThisRun:0};
@@ -446,7 +448,6 @@ export async function scheduleNextNativeNewsAlarm(storage,env,summary,current=ne
     ?advised:current.getTime()+300000;
   const dueWindow=newsDeliveryPublicationWindow(new Date(due));
   if(!dueWindow.open)due=Date.parse(dueWindow.nextDueAt);
-  if(due>=Date.parse(DELIVERY_WINDOW.end)) {await storage.deleteAlarm?.();return;}
   await storage.setAlarm(due);
 }
 

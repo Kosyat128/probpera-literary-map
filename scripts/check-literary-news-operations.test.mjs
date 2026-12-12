@@ -708,13 +708,13 @@ describe('bounded read-only news operations projection', () => {
     const report = await summarizeNewsOperations(value);
     expect(report.failures).toEqual([]); expect(report.status).toBe('preparation_disabled');
   });
-  it.each(['2026-09-28T10:00:00Z', '2027-09-30T10:00:00Z'])(
-    'does not require preparation attempts outside the authorized admission window at %s', async at => {
+  it.each([['2026-09-28T10:00:00Z', 'outside_authorized_window'], ['2027-09-30T10:00:00Z', 'delivery_only']])(
+    'does not require preparation attempts outside the authorized admission window at %s', async (at, status) => {
       const value = await input(new Date(at)); value.dayStatus.editorialDay = at.slice(0, 10);
       value.preparationAttempt = completedPreparationAttempt(new Date(Date.parse(at) - 2 * 3600000).toISOString());
       const report = await summarizeNewsOperations(value);
       expect(report.failures).not.toContain('operations_preparation_attempt_stale');
-      expect(report.status).toBe('outside_authorized_window');
+      expect(report.status).toBe(status);
     });
   it.each([null, undefined])('retains legacy checkpoint compatibility when the optional attempt is %s', async preparationAttempt => {
     const report = await summarizeNewsOperations({ ...await input(), preparationAttempt });
@@ -956,11 +956,40 @@ describe('bounded read-only news operations projection', () => {
     const value = await input(new Date('2026-10-01T10:00:01Z')); value.deliveryHeartbeat.finishedAt = '2026-09-30T19:00:00Z';
     expect((await summarizeNewsOperations(value)).failures).toContain('operations_delivery_stale');
   });
-  it('does not invent freshness failures after the authorized yearly schedule ends', async () => {
+  it('keeps checking Telegram delivery freshness after the former annual cutoff', async () => {
     const value = await input(new Date(DAILY_NEWS_WINDOW.endExclusive + 'T10:00:00Z'));
-    value.preparationReport.checkedAt = '2027-09-29T19:00:00Z'; value.deliveryHeartbeat.finishedAt = '2027-09-29T19:00:00Z';
+    value.preparationReport = null; value.profile = null; value.ledger = null;
+    value.deliveryHeartbeat.finishedAt = '2027-09-29T18:59:59Z';
     value.dayStatus.editorialDay = DAILY_NEWS_WINDOW.endExclusive;
-    expect((await summarizeNewsOperations(value)).status).toBe('outside_authorized_window');
+    const report = await summarizeNewsOperations(value);
+    expect(report.failures).toEqual(['operations_delivery_stale']);
+    expect(report.preparation).toMatchObject({ status: 'admission_window_ended', admittedToday: null, lastRunAt: null });
+    expect(report.telegram.window).toMatchObject({ start: '2026-09-29T00:00:00+03:00', end: null });
+  });
+  it('checks empty supply and the previous day without current AI checkpoints after the annual cutoff', async () => {
+    const value = await cadenceInput('2027-10-01T10:00:00Z', 2);
+    Object.assign(value.dayStatus, { editorialDay: '2027-10-01' });
+    value.deliveryHeartbeat.dayStatus.editorialDay = '2027-10-01';
+    value.preparationReport = null; value.preparationAttempt = null; value.profile = null; value.ledger = null;
+    value.recentDayStatuses = [{ at: '2027-09-30T10:00:00Z', status: { ...value.dayStatus, editorialDay: '2027-09-30' } }];
+    value.pacingRow = { id: null, state: null };
+    value.supplyCandidateCount = 0;
+    value.supply = { schemaVersion: 1, checkedAt: value.current.toISOString(), candidateCount: 0, readyNow: 0, readyByClose: 0,
+      ambiguous: 0, ambiguousFingerprint: null, acknowledged: 0, inflight: 0, missing: 0, stale: 0 };
+    const report = await summarizeNewsOperations(value);
+    expect(report.failures).toEqual(['operations_delivery_reserve_empty']);
+    expect(report.warnings).toEqual(['operations_delivery_reserve_shortfall']);
+    expect(report.telegram.reserve.status).toBe('empty');
+    expect(report.telegram.previousFinalizedDay).toEqual({ day: '2027-09-30', status: 'below_minimum', minimum: 8, freshAcknowledgedCreates: 2 });
+  });
+  it('still reports a confirmed cadence gap after the yearly AI window', async () => {
+    const value = await cadenceInput('2027-10-01T10:00:00Z');
+    value.dayStatus.editorialDay = '2027-10-01';
+    value.deliveryHeartbeat.dayStatus.editorialDay = '2027-10-01';
+    value.preparationReport = null;
+    const report = await summarizeNewsOperations(value);
+    expect(report.failures).toEqual(['operations_delivery_cadence_deficit']);
+    expect(report.telegram.cadence).toMatchObject({ status: 'deficit', minimumFreshCreatesByNow: 1 });
   });
   it('fails provider stops, blocked delivery and a different public release with safe fixed codes', async () => {
     const value = await input(); value.preparationReport.stoppedReason = 'ai_quota_exceeded'; value.deliveryHeartbeat.status = 'blocked';
@@ -1123,6 +1152,8 @@ describe('read-only operations report network boundaries', () => {
     { label: 'auto-resume after preparation starts despite the original false repository flag', autoResume: true, actualPreparation: true },
     { label: 'auto-resume with missing actual preparation checkpoints', autoResume: true, actualPreparation: true, missingPreparation: true },
     { label: 'auto-resume with an actual preparation quota failure', autoResume: true, actualPreparation: true, providerStop: 'ai_quota_exceeded' },
+    { label: 'permanent delivery after the AI window with old preparation flags still enabled',
+      autoResume: true, actualPreparation: true, preparationWindowEnded: true },
     { label: 'transient queue read recovers', actualPreparation: false, dueFailures: 1 },
     { label: 'queue read remains unavailable', actualPreparation: false, dueFailures: 3, readFailure: 'operations_due_queue_read_failed' },
     { label: 'invalid queue is not a transport failure', actualPreparation: false, invalidQueue: true },
@@ -1138,7 +1169,10 @@ describe('read-only operations report network boundaries', () => {
     { label: 'public feed network error stays private', actualPreparation: false, publicFeedNetworkError: true,
       readFailure: 'operations_public_feed_read_failed', publicReadFailure: { httpStatus: null, readerStatus: null } },
   ])('checks $label through four real Worker GETs and keeps actual read-only metrics', async scenario => {
-    const value = await input(), calls = [], origin = 'https://isolated-test.supabase.co';
+    const reportAt = scenario.preparationWindowEnded ? new Date('2027-10-01T10:00:00Z') : current;
+    const value = await input(reportAt), calls = [], origin = 'https://isolated-test.supabase.co';
+    if (scenario.preparationWindowEnded)
+      Object.assign(value.dayStatus, { editorialDay: '2027-10-01', minimum: 8, maximum: 10, deficitToMinimum: 5 });
     let dueAttempts = 0, activeDayReads = 0, maximumDayReads = 0;
     if (scenario.providerStop) value.preparationReport.stoppedReason = scenario.providerStop;
     const fetchImpl = vi.fn(async (request, options = {}) => {
@@ -1183,7 +1217,7 @@ describe('read-only operations report network boundaries', () => {
       }
       if (url.origin === origin && url.pathname === '/rest/v1/rpc/literary_news_delivery_day_status' && method === 'POST') {
         const args = JSON.parse(options.body);
-        const offset = (current.getTime() - Date.parse(args.p_now)) / 86400000;
+        const offset = (reportAt.getTime() - Date.parse(args.p_now)) / 86400000;
         activeDayReads++; maximumDayReads = Math.max(maximumDayReads, activeDayReads);
         try {
           if (scenario.delayedDayReads) await new Promise(resolve => setTimeout(resolve, 10));
@@ -1205,7 +1239,7 @@ describe('read-only operations report network boundaries', () => {
       }
       throw Error('Unexpected network request');
     });
-    const report = await checkNewsOperations({ fetchImpl, now: () => current, expectedHead: release,
+    const report = await checkNewsOperations({ fetchImpl, now: () => reportAt, expectedHead: release,
       env: { CLOUDFLARE_ACCOUNT_ID: 'a'.repeat(32), CLOUDFLARE_API_TOKEN: 'isolated-token',
         SUPABASE_URL: origin, SUPABASE_SERVICE_ROLE_KEY: 'isolated-service-key',
         LITERARY_NEWS_NATIVE_PREPARATION_ENABLED: 'false', LITERARY_NEWS_NATIVE_PREPARATION_BLOCK_REASON: 'ai_quota_exceeded',
@@ -1223,6 +1257,10 @@ describe('read-only operations report network boundaries', () => {
     } else if (scenario.missingPreparation || scenario.providerStop) {
       expect(report.status).toBe('failed'); expect(report.preparation.enabled).toBe(true); expect(report.preparation.reason).toBeNull();
       expect(report.failures).toContain(scenario.providerStop ? 'operations_preparation_degraded' : 'operations_preparation_checkpoint_missing');
+    } else if (scenario.preparationWindowEnded) {
+      expect(report.status).toBe('delivery_only'); expect(report.failures).toEqual([]);
+      expect(report.preparation).toMatchObject({ status: 'admission_window_ended', lastRunAt: null, admittedToday: null });
+      expect(report.telegram.previousFinalizedDay).toMatchObject({ day: '2027-09-30', status: 'below_minimum' });
     } else {
       expect(report.status).toBe(scenario.actualPreparation ? 'supply_degraded' : 'preparation_disabled'); expect(report.failures).toEqual([]);
     }
@@ -1230,7 +1268,8 @@ describe('read-only operations report network boundaries', () => {
     expect(cloudflare).toHaveLength(4); expect(cloudflare.every(row => row.method === 'GET')).toBe(true);
     expect(cloudflare.map(row => row.url.pathname.split('/').at(-1))).toEqual(['settings', 'schedules', 'settings', 'schedules']);
     const privateKv = calls.filter(row => row.url.pathname.includes('/storage/kv/'));
-    expect(privateKv).toHaveLength(scenario.actualPreparation ? 5 : 0); expect(privateKv.every(row => row.method === 'GET')).toBe(true);
+    expect(privateKv).toHaveLength(scenario.actualPreparation && !scenario.preparationWindowEnded ? 5 : 0);
+    expect(privateKv.every(row => row.method === 'GET')).toBe(true);
     const rpcs = calls.filter(row => row.method === 'POST');
     const publicReadFailed = Boolean(scenario.publicFeedStatus || scenario.publicFeedNetworkError);
     expect(rpcs).toHaveLength(9 - Number(publicReadFailed) + Math.min(scenario.dueFailures || 0, 2)); expect(rpcs.filter(row => row.url.pathname.endsWith('/literary_news_delivery_day_status'))).toHaveLength(7);
@@ -1238,7 +1277,7 @@ describe('read-only operations report network boundaries', () => {
       '/rest/v1/rpc/literary_news_operations_supply'].includes(row.url.pathname))).toBe(true);
     expect(report.public.release).toBe(publicReadFailed ? null : release);
     expect(report.public.readFailure).toEqual(scenario.publicReadFailure || null);
-    expect(report.telegram.lastRunAt).toBe(current.toISOString());
+    expect(report.telegram.lastRunAt).toBe(reportAt.toISOString());
     if (scenario.delayedDayReads) {
       expect(maximumDayReads).toBe(2); expect(activeDayReads).toBe(0);
       const days = rpcs.filter(row => row.url.pathname.endsWith('/literary_news_delivery_day_status')).map(row => JSON.parse(row.body));
@@ -1253,7 +1292,7 @@ describe('read-only operations report network boundaries', () => {
     expect(report.telegram.freshAcknowledgedCreatesToday).toBe(scenario.failedDayOffsets?.includes(0) ? null : 3);
     if (!scenario.actualPreparation) {
       expect(report.preparation.lastRunAt).toBeNull(); expect(report.preparation.admittedToday).toBeNull();
-    } else if (!scenario.missingPreparation) {
+    } else if (!scenario.missingPreparation && !scenario.preparationWindowEnded) {
       expect(report.preparation.lastRunAt).toBe(current.toISOString()); expect(report.preparation.admittedToday).toBe(0);
       expect(report.preparation.reason).toBeNull(); expect(report.preparation.providerStop).toBe(scenario.providerStop || null);
     }

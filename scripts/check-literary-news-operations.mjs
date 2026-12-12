@@ -20,7 +20,7 @@ import { checkedNewsAiDiagnostics } from './lib/literary-news-ai-provider-diagno
 import { DAILY_NEWS_DRAFT_DETAIL_REASONS, DAILY_NEWS_DRAFT_PROTOCOLS } from './lib/literary-news-draft-diagnostics.mjs';
 import { trustedSupabaseOrigin } from './lib/trusted-server-url.mjs';
 import { canonicalUrl, validTimestamp } from './lib/literary-news-reviewed.mjs';
-import { createDeliverySupabaseFetch, checkedDeliveryDayStatus, checkedDeliveryDueRows } from './workers/literary-news-delivery-worker.mjs';
+import { createDeliverySupabaseFetch, checkedDeliveryDayStatus, checkedDeliveryDueRows, DELIVERY_WINDOW } from './workers/literary-news-delivery-worker.mjs';
 import { PREPARATION_REPORT_KEY, PREPARATION_ATTEMPT_KEY } from './workers/literary-news-preparation-worker.mjs';
 
 const MAX_AGE = 6 * 3600000;
@@ -172,7 +172,7 @@ function preparationConfiguration(env) {
 
 /** Count only elapsed publication hours, including across the nightly gap. Bounded to nine days. */
 export function newsDeliveryCheckpointAge(checkpoint, current) {
-  const beginning = Math.max(Date.parse(checkpoint), Date.parse(DAILY_NEWS_WINDOW.start + 'T08:00:00+03:00'));
+  const beginning = Math.max(Date.parse(checkpoint), Date.parse(DELIVERY_WINDOW.start) + 8 * 3600000);
   if (!Number.isFinite(beginning) || !Number.isFinite(current.getTime())) return Infinity;
   if (current - beginning > 8 * 86400000) return MAX_AGE + 1;
   let age = 0, opening = Date.parse(dailyNewsDay(new Date(beginning)) + 'T08:00:00+03:00');
@@ -284,7 +284,14 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
     operations_pacing_invalid: 'operations_pacing_read_failed', operations_reserved_post_missing: 'operations_reserved_post_read_failed',
     operations_supply_invalid: 'operations_supply_read_failed' };
   const add = code => { if (!failures.includes(code) && !failures.includes(unavailable[code])) failures.push(code); };
-  const day = dailyNewsDay(current), inWindow = day >= DAILY_NEWS_WINDOW.start && day < DAILY_NEWS_WINDOW.endExclusive;
+  const day = dailyNewsDay(current);
+  const inDeliveryWindow = current.getTime() >= Date.parse(DELIVERY_WINDOW.start);
+  const preparationExpired = day >= DAILY_NEWS_WINDOW.endExclusive;
+  const inPreparationWindow = day >= DAILY_NEWS_WINDOW.start && !preparationExpired;
+  const observePreparation = preparationEnabled && !preparationExpired;
+  // Keep the existing explicit delivery-only mode during the AI window. The
+  // permanent reserve owns ongoing supply after that window closes.
+  const observeSupply = preparationEnabled || preparationExpired;
   const mode = preparationEnabled ? 'enabled' : 'delivery-only';
   if (workers?.readonly !== true || workers.expected !== mode || workers.workers?.length !== 2
     || !workers.workers.some(row => row.flags?.NEWS_AUTOMATION_ENABLED === String(preparationEnabled)
@@ -295,7 +302,7 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
   if (publicValid && (feed.timeZone !== DAILY_NEWS_WINDOW.timeZone
     || !safeTime(feed.generatedAt) || Math.abs(current - Date.parse(feed.generatedAt)) > 300000)) add('operations_public_feed_stale');
   if (expectedHead !== null && (!/^[a-f0-9]{40}$/.test(expectedHead) || feed?.snapshot?.release !== expectedHead)) add('operations_public_release_mismatch');
-  if (preparationEnabled) {
+  if (observePreparation) {
     try { if (!profile) throw Error(); await validateDailyApprovedPayload(profile, current); profileValid = true; }
     catch { add('operations_profile_missing_or_invalid'); }
     try { if (!ledger) throw Error(); await validateDailyLedger(ledger, current); ledgerValid = true; }
@@ -303,16 +310,16 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
     if (owner?.schemaVersion !== 1 || owner.owner !== 'native' || owner.nativeEnabled !== true || owner.drained !== false)
       add('operations_native_owner_not_enabled');
   }
-  const preparationAt = preparationEnabled ? safeTime(preparationReport?.checkedAt) : null, deliveryAt = safeTime(deliveryHeartbeat?.finishedAt);
+  const preparationAt = observePreparation ? safeTime(preparationReport?.checkedAt) : null, deliveryAt = safeTime(deliveryHeartbeat?.finishedAt);
   let attempt = null;
-  if (preparationEnabled && preparationAttempt !== null) {
+  if (observePreparation && preparationAttempt !== null) {
     try { attempt = checkedPreparationAttempt(preparationAttempt, current); }
     catch { add('operations_preparation_attempt_invalid'); }
   }
   // Diagnostics cannot establish health, extend a cooldown or survive a later
   // successful attempt. Only the matching fresh completed attempt can confirm
   // a new report; old deployments without attempt records retain compatibility.
-  const diagnosticReportCurrent = preparationEnabled && preparationReport?.schemaVersion === 1
+  const diagnosticReportCurrent = observePreparation && preparationReport?.schemaVersion === 1
     && preparationReport.status === 'provider_degraded' && preparationAt
     && Date.parse(preparationAt) <= current.getTime() && current - Date.parse(preparationAt) <= PREPARATION_ATTEMPT_MAX_AGE
     && typeof preparationReport.stoppedReason === 'string' && safeCode(preparationReport.stoppedReason) !== 'operations_check_failed'
@@ -335,10 +342,10 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
   const ledgerBudget = ledgerValid ? ledger.inferenceBudgets?.find(row => row.day === day) : null;
   const activeProviderStop = ledgerValid && ledger.providerStop && Date.parse(ledger.providerStop.retryAfterAt) > current.getTime()
     ? ledger.providerStop : null;
-  const inferenceBudget = preparationEnabled && ledgerValid ? inferenceBudgetCounts(day, ledgerBudget, current) : null;
-  const utcInferenceBudget = preparationEnabled && ledgerValid && ledger.utcInferenceBudgets !== undefined
+  const inferenceBudget = observePreparation && ledgerValid ? inferenceBudgetCounts(day, ledgerBudget, current) : null;
+  const utcInferenceBudget = observePreparation && ledgerValid && ledger.utcInferenceBudgets !== undefined
     ? utcInferenceBudgetStatus(ledger, current) : null;
-  const budgetProof = Boolean(preparationEnabled && profileValid && ledgerValid && ledgerBudget && !activeProviderStop
+  const budgetProof = Boolean(observePreparation && profileValid && ledgerValid && ledgerBudget && !activeProviderStop
     && !failures.some(code => ['operations_profile_read_failed', 'operations_ledger_read_failed',
       'operations_preparation_report_read_failed', 'operations_preparation_attempt_read_failed'].includes(code))
     && preparationReport?.schemaVersion === 1 && preparationReport.publicationConfirmed === true && preparationAt
@@ -401,9 +408,9 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
   const requestBudgetStop = preparationReport?.stoppedReason === 'ai_request_budget_exhausted'
     && attempt?.reason === 'ai_request_budget_exhausted' && attempt.publicationConfirmed === true
     && preparationReport.publicationConfirmed === true;
-  if (preparationEnabled && (!preparationAt || preparationReport?.schemaVersion !== 1 || preparationReport.publicationConfirmed !== true))
+  if (observePreparation && (!preparationAt || preparationReport?.schemaVersion !== 1 || preparationReport.publicationConfirmed !== true))
     add('operations_preparation_checkpoint_missing');
-  if (inWindow) {
+  if (inPreparationWindow) {
     if (attempt && current - Date.parse(attempt.finishedAt) > PREPARATION_ATTEMPT_MAX_AGE) add('operations_preparation_attempt_stale');
     if (quotaRetryAt && Date.parse(quotaRetryAt) <= current.getTime()) add('operations_preparation_retry_overdue');
     if ((DEFERRED_BUDGET_REASONS.has(attempt?.reason) || attempt?.reason === UTC_BUDGET_WAIT) && attempt.retryAfterAt
@@ -416,8 +423,10 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
       || !budgetDeferred && ((attempt?.status === 'provider_degraded' && !requestBudgetStop) || claimedBudgetDeferral
         || preparationEnabled && preparationReport?.stoppedReason && preparationReport.stoppedReason !== 'ai_request_budget_exhausted'))
       add('operations_preparation_degraded');
+  }
+  if (inDeliveryWindow) {
     if (control?.mode !== 'on' || control.paused !== false || control.historyReconciled !== true) add('operations_destination_not_enabled');
-    const firstDelivery = Date.parse(DAILY_NEWS_WINDOW.start + 'T08:00:00+03:00');
+    const firstDelivery = Date.parse(DELIVERY_WINDOW.start) + 8 * 3600000;
     if (current.getTime() >= firstDelivery) {
       if (!deliveryAt) add('operations_delivery_checkpoint_missing');
       else if (Date.parse(deliveryAt) > current.getTime() || newsDeliveryCheckpointAge(deliveryAt, current) > MAX_AGE)
@@ -466,7 +475,7 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
       if (isPreviousDay && entry.readFailed !== true) previousDayStatus = historicalDay;
     } catch { add('operations_day_history_invalid'); }
   }
-  const admittedToday = preparationEnabled ? perDay.get(day) || 0 : null, publicIds = new Set(publicValid ? feed.items.map(row => row.id) : []);
+  const admittedToday = observePreparation ? perDay.get(day) || 0 : null, publicIds = new Set(publicValid ? feed.items.map(row => row.id) : []);
   const withdrawnIds = new Set(publicValid ? feed.withdrawals.map(row => row.id) : []);
   if (publicValid && records.some(record => !publicIds.has(record.id) && !withdrawnIds.has(record.id))) add('operations_public_profile_incomplete');
   const sourceStatuses = { ok: 0, error: 0, pending: 0 }, sourceFailures = {};
@@ -475,24 +484,24 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
     if (source.status === 'error') { const code = /^(?:http_[1-5][0-9]{2}|source_disabled|redirect_not_allowed|unexpected_response_origin|response_too_large|unsupported_content_type|empty_response|no_article_links|unexpected_feed_format|request_timeout|request_aborted|fetch_failed)$/.test(source.error)
       ? source.error : 'source_error'; sourceFailures[code] = (sourceFailures[code] || 0) + 1; }
   }
-  const sourceCounts = preparationEnabled ? preparationReport?.native?.sourceCounts : null, sourceIntake = {};
+  const sourceCounts = observePreparation ? preparationReport?.native?.sourceCounts : null, sourceIntake = {};
   for (const key of ['approvedActiveSources', 'checkedSources', 'totalFinds', 'unreviewedRecentOrUndated', 'verifiedDetails'])
     sourceIntake[key] = safeCount(sourceCounts?.[key]);
   const preparationCounts = {};
   for (const key of ['newlyAccepted', 'totalSourceDetails', 'aiCalls', 'reservedAiCallsToday', 'draftRequestsToday', 'heldCount'])
-    preparationCounts[key] = preparationEnabled ? safeCount(preparationReport?.[key]) : null;
+    preparationCounts[key] = observePreparation ? safeCount(preparationReport?.[key]) : null;
   for (const key of ['maximumCandidateAttempts', 'maximumAiCalls'])
-    preparationCounts[key] = preparationEnabled ? safeCount(preparationReport?.native?.[key]) : null;
-  const deterministicHeld = preparationEnabled ? preparationReport?.native?.deterministicHeld : null;
+    preparationCounts[key] = observePreparation ? safeCount(preparationReport?.native?.[key]) : null;
+  const deterministicHeld = observePreparation ? preparationReport?.native?.deterministicHeld : null;
   preparationCounts.deterministicHeldCount = Array.isArray(deterministicHeld) && deterministicHeld.length <= 5000 ? deterministicHeld.length : null;
   // An empty due page cannot prove an empty pending queue. Alert only on the
   // independently observed daily delivery gap, with one full interval of grace.
   const deliveryOpening = Date.parse(day + 'T08:00:00+03:00'), deliveryClosing = Date.parse(day + 'T23:00:00+03:00');
   let heartbeatDay = null;
   try { heartbeatDay = checkedDeliveryDayStatus(deliveryHeartbeat?.dayStatus, current); } catch { /* Older/incomplete heartbeats cannot establish a cadence alert. */ }
-  const cadenceChecked = Boolean(preparationEnabled && inWindow && failures.length === 0 && deliveryDay && dueValid && due.length === 0
+  const cadenceChecked = Boolean(observeSupply && inDeliveryWindow && failures.length === 0 && deliveryDay && dueValid && due.length === 0
     && current.getTime() >= deliveryOpening + 4 * 3600000 && current.getTime() < deliveryClosing
-    && preparationAt && dailyNewsDay(new Date(preparationAt)) === day
+    && (preparationExpired || preparationAt && dailyNewsDay(new Date(preparationAt)) === day)
     && deliveryAt && current - Date.parse(deliveryAt) <= 15 * 60000
     && deliveryHeartbeat.status === 'daily_target_deficit' && deliveryHeartbeat.phase === 'heartbeat'
     && deliveryHeartbeat.heartbeatRecorded === true && deliveryHeartbeat.budgetStopped === false
@@ -503,7 +512,7 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
   const destinationActive = control?.mode === 'on' && control.paused === false && control.historyReconciled === true;
   // Once receipt updates have had time to settle, compare the finished day
   // directly against its verified receipt count, independently of queue state.
-  const closedDayChecked = Boolean(preparationEnabled && inWindow && destinationActive && deliveryDay
+  const closedDayChecked = Boolean(observeSupply && inDeliveryWindow && destinationActive && deliveryDay
     && current.getTime() >= deliveryClosing + DELIVERY_OVERDUE_GRACE
     && !failures.includes('operations_day_metrics_read_failed'));
   const cadenceMinimum = closedDayChecked ? deliveryDay.minimum : cadenceChecked ? Math.min(DAILY_NEWS_LIMITS.minimum, deliveryDay.minimum,
@@ -512,12 +521,12 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
   if (cadenceDeficit) add('operations_delivery_cadence_deficit');
   // A missed closing check can use yesterday's already-read final receipts.
   // Keep that result out of today's cadence and operator attention fingerprint.
-  const finalized = preparationEnabled && destinationActive && previousDayEntries === 1
-    && previousDay >= DAILY_NEWS_WINDOW.start && previousDay < DAILY_NEWS_WINDOW.endExclusive ? previousDayStatus : null;
+  const finalized = observeSupply && destinationActive && previousDayEntries === 1
+    && previousDay >= DELIVERY_WINDOW.start.slice(0, 10) ? previousDayStatus : null;
   const previousFinalizedDay = { day: previousDay,
     status: !finalized ? 'not_evaluated' : finalized.deficitToMinimum ? 'below_minimum' : 'minimum_met',
     minimum: finalized?.minimum ?? null, freshAcknowledgedCreates: finalized?.freshCreates ?? null };
-  const publicationOpen = inWindow && current.getTime() >= deliveryOpening && current.getTime() < deliveryClosing;
+  const publicationOpen = inDeliveryWindow && current.getTime() >= deliveryOpening && current.getTime() < deliveryClosing;
   const freshQuietHeartbeat = Boolean(deliveryAt && current - Date.parse(deliveryAt) >= 0 && current - Date.parse(deliveryAt) <= 15 * 60000
     && ['daily_target_deficit', 'daily_minimum_reached'].includes(deliveryHeartbeat.status) && deliveryHeartbeat.phase === 'heartbeat'
     && deliveryHeartbeat.heartbeatRecorded === true && deliveryHeartbeat.budgetStopped === false
@@ -551,10 +560,10 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
     - Math.max(pacing.reservations, deliveryDay.acknowledgedCreates)), Math.max(0,
     Math.ceil((deliveryClosing - Math.max(current.getTime(), Date.parse(pacing.eligibleAt))) / (NEWS_DELIVERY_MAX_INTERVAL_SECONDS * 1000)))) : null;
   const requiredReady = possibleSlots === null ? null : Math.min(deliveryDay.deficitToMinimum, possibleSlots);
-  const supplyChecked = Boolean(preparationEnabled && publicationOpen && destinationActive && supplyCounts && requiredReady !== null
+  const supplyChecked = Boolean(observeSupply && publicationOpen && destinationActive && supplyCounts && requiredReady !== null
     && !failures.some(code => READ_FAILURES.includes(code) || ['operations_pacing_invalid', 'operations_day_metrics_invalid'].includes(code)));
   const reserveShortfall = supplyChecked && supplyCounts.readyByClose < requiredReady;
-  const reserveEmpty = Boolean(preparationEnabled && publicationOpen && destinationActive && failures.length === 0
+  const reserveEmpty = Boolean(observeSupply && publicationOpen && destinationActive && failures.length === 0
     && supplyChecked && freshQuietHeartbeat && pacing.reason === 'pacing_due' && requiredReady > 0
     && supplyCounts.readyNow === 0 && supplyCounts.readyByClose === 0 && supplyCounts.inflight === 0
     && current.getTime() - Date.parse(pacing.eligibleAt) >= DELIVERY_OVERDUE_GRACE);
@@ -572,7 +581,8 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
     timeZone: DAILY_NEWS_WINDOW.timeZone, window: DAILY_NEWS_WINDOW, mode, enabledVerified: !failures.includes('operations_workers_not_enabled'),
     requestedMode: workers?.requestedExpected === 'auto-resume' ? 'auto-resume' : mode,
     autoResumeEnabled, resumeScheduledAt: autoResumeEnabled ? safeResumeTime(resumeScheduledAt) : null,
-    status: failures.length ? 'failed' : !inWindow ? 'outside_authorized_window' : !preparationEnabled ? 'preparation_disabled'
+    status: failures.length ? 'failed' : !inDeliveryWindow ? 'outside_authorized_window' : preparationExpired ? 'delivery_only'
+      : !preparationEnabled ? 'preparation_disabled'
       : admittedToday < DAILY_NEWS_LIMITS.minimum ? 'supply_degraded' : 'operational',
     failures, warnings, scope: 'Verified schedules describe the configured mode only. Disabled preparation is not operational preparation. Actual accepted news and acknowledged Telegram creates remain separate; the daily target is not a guaranteed supply.',
     attention: { fingerprint: attentionFingerprint, items: attentionItems,
@@ -582,34 +592,35 @@ export async function summarizeNewsOperations({ feed, profile, ledger, owner, pr
       items: publicValid ? feed.items.length : null, sources: publicValid ? feed.sources.length : null,
       sourceStatuses, sourceFailures,
       readFailure: failures.includes('operations_public_feed_read_failed') ? publicAgendaReadFailure(publicReadFailure) : null },
-    preparation: { enabled: preparationEnabled, status: preparationEnabled ? 'enabled' : 'preparation_disabled',
-      reason: preparationEnabled ? null : disabledPreparationReason(preparationBlockReason),
+    preparation: { enabled: preparationEnabled, status: preparationExpired ? 'admission_window_ended'
+      : preparationEnabled ? 'enabled' : 'preparation_disabled',
+      reason: observePreparation || preparationExpired ? null : disabledPreparationReason(preparationBlockReason),
       lastRunAt: preparationAt, lastAttempt: attempt, quotaCooldown,
       retryAfterAt: quotaRetryAt || activeProviderStop?.retryAfterAt || budgetRetryAt,
       budgetDeferred, budgetDeferredReason: budgetDeferred ? preparationReport.stoppedReason : null,
-      inferenceBudget, utcInferenceBudget, reviewCache: preparationEnabled && ledgerValid ? reviewCacheCounts(ledger.reviewCache, day) : null,
-      profileUpdatedAt: preparationEnabled ? safeTime(profile?.generatedAt) : null,
-      ledgerUpdatedAt: preparationEnabled ? safeTime(ledger?.updatedAt) : null,
-      publishedHistorical: preparationEnabled ? records.length : null, checkpointAccepted: ledgerValid ? ledger.accepted.length : null,
+      inferenceBudget, utcInferenceBudget, reviewCache: observePreparation && ledgerValid ? reviewCacheCounts(ledger.reviewCache, day) : null,
+      profileUpdatedAt: observePreparation ? safeTime(profile?.generatedAt) : null,
+      ledgerUpdatedAt: observePreparation ? safeTime(ledger?.updatedAt) : null,
+      publishedHistorical: observePreparation ? records.length : null, checkpointAccepted: ledgerValid ? ledger.accepted.length : null,
       admittedToday, minimum: DAILY_NEWS_LIMITS.minimum, maximum: DAILY_NEWS_LIMITS.maximum,
-      minimumDeficit: preparationEnabled ? Math.max(0, DAILY_NEWS_LIMITS.minimum - admittedToday) : null, sourceIntake,
+      minimumDeficit: observePreparation ? Math.max(0, DAILY_NEWS_LIMITS.minimum - admittedToday) : null, sourceIntake,
       lastRunCounts: preparationCounts,
-      heldReasons: preparationEnabled ? heldReasonCounts(preparationReport?.held) : null,
+      heldReasons: observePreparation ? heldReasonCounts(preparationReport?.held) : null,
       deterministicHeldReasons: heldReasonCounts(deterministicHeld),
-      draftProtocolVersion: preparationEnabled && preparationReport?.schemaVersion === 1
+      draftProtocolVersion: observePreparation && preparationReport?.schemaVersion === 1
         ? safeDraftProtocol(preparationReport.draftProtocolVersion) : null,
-      draftDiagnostics: preparationEnabled ? draftDiagnostics(preparationReport?.held) : null,
+      draftDiagnostics: observePreparation ? draftDiagnostics(preparationReport?.held) : null,
       deterministicDraftDiagnostics: draftDiagnostics(deterministicHeld),
       providerCode: preparationEnabled && [3036, 4006, 402, 3040].includes(activeProviderStop?.providerCode)
         ? activeProviderStop.providerCode : null,
       providerDiagnosticCode: providerDiagnostics.providerDiagnosticCode ?? null,
       providerErrorClass: providerDiagnostics.providerErrorClass ?? null,
-      providerStop: preparationEnabled ? activeProviderStop?.reason || (quotaCooldown ? 'ai_quota_exceeded' : budgetDeferred ? null
+      providerStop: observePreparation ? activeProviderStop?.reason || (quotaCooldown ? 'ai_quota_exceeded' : budgetDeferred ? null
         : preparationReport?.stoppedReason ? safeCode(preparationReport.stoppedReason) : null)
-        : preparationBlockReason === 'ai_quota_exceeded' ? 'ai_quota_exceeded' : null,
-      acceptedPerDay: preparationEnabled ? [...perDay].filter(([acceptedDay]) => acceptedDay >= since).sort()
+        : !preparationExpired && preparationBlockReason === 'ai_quota_exceeded' ? 'ai_quota_exceeded' : null,
+      acceptedPerDay: observePreparation ? [...perDay].filter(([acceptedDay]) => acceptedDay >= since).sort()
         .map(([acceptedDay, count]) => ({ day: acceptedDay, count })) : null },
-    telegram: { lastRunAt: deliveryAt, acknowledgedCreatesToday: deliveryDay?.acknowledgedCreates ?? null,
+    telegram: { window: DELIVERY_WINDOW, lastRunAt: deliveryAt, acknowledgedCreatesToday: deliveryDay?.acknowledgedCreates ?? null,
       pacing: pacing?.valid ? { status: pacing.reason, nextDueAt: pacing.nextDueAt, eligibleAt: pacing.eligibleAt,
         reservationsToday: pacing.reservations } : null,
       overdue: { status: overdue.length ? 'overdue' : overdueChecked ? 'within_tolerance' : 'not_evaluated',
@@ -647,7 +658,8 @@ export async function checkNewsOperations({ env = process.env, fetchImpl = fetch
   }
   const current = now(), destination = configuration.destinations.find(row => row.platform === 'telegram');
   if (!destination || !env.SUPABASE_SERVICE_ROLE_KEY) fail('operations_credentials_missing');
-  const origin = trustedSupabaseOrigin(env.SUPABASE_URL), storage = preparation.preparationEnabled ? createDailyNewsStorageClient({
+  const observePreparation = preparation.preparationEnabled && dailyNewsDay(current) < DAILY_NEWS_WINDOW.endExclusive;
+  const origin = trustedSupabaseOrigin(env.SUPABASE_URL), storage = observePreparation ? createDailyNewsStorageClient({
     accountId: env.CLOUDFLARE_ACCOUNT_ID, apiToken: env.CLOUDFLARE_API_TOKEN, fetchImpl }) : null;
   const client = createClient(origin, env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false, autoRefreshToken: false },
     global: { fetch: createNewsOperationsRuntimeReadFetch(origin, fetchImpl) } }), store = createNewsRuntimeStore(client);
@@ -662,14 +674,14 @@ export async function checkNewsOperations({ env = process.env, fetchImpl = fetch
   };
   const values = await Promise.allSettled([fetchPublishedAgenda(fetchImpl), storage?.read(DAILY_NEWS_PROFILE_KEY),
     storage?.read(DAILY_NEWS_LEDGER_KEY), storage?.read(DAILY_NEWS_OWNER_KEY),
-    preparation.preparationEnabled ? createNewsOperationsReportReader({ accountId: env.CLOUDFLARE_ACCOUNT_ID,
+    observePreparation ? createNewsOperationsReportReader({ accountId: env.CLOUDFLARE_ACCOUNT_ID,
       apiToken: env.CLOUDFLARE_API_TOKEN, fetchImpl })() : null,
     store.read('destination:telegram:' + destination.id),
     client.rpc('literary_news_delivery_day_status', { p_destination_id: destination.id, p_now: current.toISOString() }),
     client.rpc('read_due_literary_news_runtime_posts', { p_destination_id: destination.id, p_now: current.toISOString(), p_limit: 20 }),
     store.read('heartbeat:native-delivery'),
     ...Array.from({ length: 6 }, (_, index) => readHistoricalDay(new Date(current.getTime() - (index + 1) * 86400000))),
-    preparation.preparationEnabled ? createNewsOperationsReportReader({ accountId: env.CLOUDFLARE_ACCOUNT_ID,
+    observePreparation ? createNewsOperationsReportReader({ accountId: env.CLOUDFLARE_ACCOUNT_ID,
       apiToken: env.CLOUDFLARE_API_TOKEN, fetchImpl, kind: 'attempt' })() : null,
     store.read(newsDeliveryPacingKey(destination))]);
   const get = index => values[index].status === 'fulfilled' ? values[index].value : null;

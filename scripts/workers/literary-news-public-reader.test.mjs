@@ -6,6 +6,7 @@ import worker,{LiteraryNewsPublicReader,handlePublicNewsRequest,handleNewsReques
   PUBLIC_NEWS_REQUEST_DEADLINE_MS,PUBLIC_NEWS_ADMISSION_WAIT_MS,PUBLIC_NEWS_MAX_READERS,PUBLIC_NEWS_MAX_WAITERS} from './literary-news-worker.mjs';
 import {NEWS_SOURCE_STATE_KEY,NEWS_HELD_QUEUE_KEY,pendingNewsSourceState} from '../lib/literary-news-state.mjs';
 import {NOBEL_PROFILE_KEY} from '../lib/literary-news-nobel-profile.mjs';
+import {AUTOMATIC_NEWS_RESERVE_KEY} from '../lib/literary-news-automatic-reserve.mjs';
 import {DAILY_NEWS_PROFILE_KEY} from '../lib/literary-news-daily-profile.mjs';
 import {verifyPublishedNewsSnapshot} from '../lib/literary-news-publication.mjs';
 const url='https://news.probpera.ru/api/literary-news/feed';
@@ -31,7 +32,7 @@ describe('Public read-only news projection Durable Object boundary',()=>{
     expect(response.headers.get('access-control-allow-credentials')).toBeNull();expect(response.headers.get('cache-control')).toBe('no-store');
     expect(response.headers.get('x-probpera-news-release')).toBe('a'.repeat(40));
     await expect(verifyPublishedNewsSnapshot(feed)).resolves.toBe(feed);expect(feed.snapshot.complete).toBe(true);
-    expect(f.env.NEWS_STATE.get.mock.calls).toEqual([[NEWS_SOURCE_STATE_KEY,'stream'],[NOBEL_PROFILE_KEY,'stream'],[DAILY_NEWS_PROFILE_KEY,'stream']]);
+    expect(f.env.NEWS_STATE.get.mock.calls).toEqual([[NEWS_SOURCE_STATE_KEY,'stream'],[NOBEL_PROFILE_KEY,'stream'],[DAILY_NEWS_PROFILE_KEY,'stream'],[AUTOMATIC_NEWS_RESERVE_KEY,'stream']]);
     expect(JSON.stringify(feed)).not.toContain('PRIVATE_HELD_UNREVIEWED');
     expect(f.env.NEWS_STATE.put).not.toHaveBeenCalled();expect(f.env.NEWS_STATE.delete).not.toHaveBeenCalled();expect(f.env.NEWS_STATE.list).not.toHaveBeenCalled();
   });
@@ -45,7 +46,7 @@ describe('Public read-only news projection Durable Object boundary',()=>{
       {headers:{Origin:'https://untrusted.example'}}),f.env).then(value=>{settled=true;return value;});
     await vi.advanceTimersByTimeAsync(2500);
     expect(settled).toBe(false);expect(f.reader.waiters).toHaveLength(1);
-    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(3);expect(f.reader.pending).toBe(1);
+    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(4);expect(f.reader.pending).toBe(1);
     await current.body.cancel();const archive=await waiting;
     expect(current.status).toBe(200);expect(archive.status).toBe(200);
     expect(archive.headers.get('retry-after')).toBeNull();
@@ -53,7 +54,7 @@ describe('Public read-only news projection Durable Object boundary',()=>{
     expect(archive.headers.get('access-control-allow-origin')).toBe('https://probpera.ru');
     expect(archive.headers.get('access-control-allow-credentials')).toBeNull();
     await verifyPublishedNewsSnapshot(await archive.json(),{archive:true});expect(f.reader.pending).toBe(0);
-    expect(f.reader.waiters).toHaveLength(0);expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(6);
+    expect(f.reader.waiters).toHaveLength(0);expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(8);
     }finally{vi.useRealTimers();}
   });
   it('the internal reader itself rejects writes and unregistered paths without storage',async()=>{
@@ -72,7 +73,7 @@ describe('Public read-only news projection Durable Object boundary',()=>{
     const now=new Date('2026-09-30T12:00:00Z'),f=fixture({now:()=>now});
     const feeds=await Promise.all(Array.from({length:4},async()=>{
       const response=await f.reader.fetch(new Request(url+'?contract=2'));return response.json();}));
-    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(3);expect(new Set(feeds.map(feed=>feed.snapshot.id)).size).toBe(1);
+    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(4);expect(new Set(feeds.map(feed=>feed.snapshot.id)).size).toBe(1);
     await Promise.all(feeds.map(feed=>verifyPublishedNewsSnapshot(feed)));expect(f.reader.pending).toBe(0);
     expect(Object.isFrozen(f.reader.cached.value.items[0].title)).toBe(true);
   });
@@ -80,13 +81,13 @@ describe('Public read-only news projection Durable Object boundary',()=>{
     let now=new Date('2026-09-30T12:00:00Z');const f=fixture({now:()=>now});
     const first=await(await f.reader.fetch(new Request(url+'?contract=2&timeZone=UTC'))).json();
     const second=await(await f.reader.fetch(new Request(url+'?contract=2&timeZone=Asia%2FTokyo'))).json();
-    expect(first.timeZone).toBe('UTC');expect(second.timeZone).toBe('Asia/Tokyo');expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(6);
+    expect(first.timeZone).toBe('UTC');expect(second.timeZone).toBe('Asia/Tokyo');expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(8);
     const reused=await(await f.reader.fetch(new Request(url+'?contract=2&timeZone=Asia%2FTokyo'))).json();
-    expect(reused.generatedAt).toBe(second.generatedAt);expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(6);
+    expect(reused.generatedAt).toBe(second.generatedAt);expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(8);
     now=new Date(now.getTime()+30000);await(await f.reader.fetch(new Request(url+'?contract=2&timeZone=Asia%2FTokyo'))).json();
-    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(9);f.env.NEWS_RELEASE_SHA='b'.repeat(40);
+    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(12);f.env.NEWS_RELEASE_SHA='b'.repeat(40);
     const newRelease=await(await f.reader.fetch(new Request(url+'?contract=2&timeZone=Asia%2FTokyo'))).json();
-    expect(newRelease.snapshot.release).toBe('b'.repeat(40));expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(12);
+    expect(newRelease.snapshot.release).toBe('b'.repeat(40));expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(16);
   });
   it('does not cache unavailable or malformed snapshots and recovers on a later valid load',async()=>{
     let failures=2;const handler=vi.fn(async(request,env,current)=>failures--===2?Response.json({error:'unavailable'},{status:503}):
@@ -123,7 +124,7 @@ describe('Public read-only news projection Durable Object boundary',()=>{
     open();const responses=await Promise.all(waiting);expect(f.reader.pending).toBe(8);
     await responses[0].body.cancel();const admitted=await ninth;expect(admitted.status).toBe(200);expect(f.reader.pending).toBe(8);
     await Promise.all([...responses.slice(1),admitted].map(response=>response.json()));
-    expect(f.reader.pending).toBe(0);expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(3);
+    expect(f.reader.pending).toBe(0);expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(4);
   });
   it('releases an aborted request even when its response body reader remains locked',async()=>{
     let now=new Date('2026-09-30T12:00:00Z');const f=fixture({now:()=>now}),abort=new AbortController();
@@ -143,7 +144,7 @@ describe('Public read-only news projection Durable Object boundary',()=>{
     const next=await f.reader.fetch(new Request(url+'?contract=2&timeZone=Europe%2FMoscow'));
     expect(next.status).toBe(200);await verifyPublishedNewsSnapshot(await next.json());
     await expect(body.read()).rejects.toThrow();body.releaseLock();expect(f.reader.pending).toBe(0);
-    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(6);
+    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(8);
   });
   it('expires stalled bodies by timer and clears the timer and request listener exactly once',async()=>{
     vi.useFakeTimers();
@@ -164,7 +165,7 @@ describe('Public read-only news projection Durable Object boundary',()=>{
     const aborts=Array.from({length:8},()=>new AbortController());
     const responses=await Promise.all(aborts.map(abort=>f.reader.fetch(new Request(url+'?contract=2&timeZone=UTC',{signal:abort.signal}))));
     const bodies=responses.map(response=>response.body.getReader());await Promise.all(bodies.map(body=>body.read()));
-    expect(f.reader.pending).toBe(8);expect(f.reader.readers.size).toBe(8);expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(3);
+    expect(f.reader.pending).toBe(8);expect(f.reader.readers.size).toBe(8);expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(4);
     if(mode==='abort')for(const abort of aborts)abort.abort();
     now=new Date(now.getTime()+PUBLIC_NEWS_STREAM_LEASE_MS);
     const next=await f.reader.fetch(new Request(url+'?contract=2&timeZone=Europe%2FMoscow'));
@@ -172,7 +173,7 @@ describe('Public read-only news projection Durable Object boundary',()=>{
     for(const body of bodies){await expect(body.read()).rejects.toThrow();body.releaseLock();}
     for(const abort of aborts)abort.abort();
     expect(f.reader.pending).toBe(0);expect(f.reader.readers.size).toBe(0);expect(f.reader.activeKey).toBeNull();
-    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(6);
+    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(8);
   });
   it('rejects a request already aborted without any load or retained lease',async()=>{
     const f=fixture(),abort=new AbortController();abort.abort();
@@ -203,18 +204,18 @@ describe('Public read-only news projection Durable Object boundary',()=>{
     const same=url+'?contract=2&timeZone=UTC';
     const responses=await Promise.all(Array.from({length:8},()=>f.reader.fetch(new Request(same))));
     expect(responses.every(response=>response.status===200)).toBe(true);expect(f.reader.pending).toBe(8);
-    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(3);
+    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(4);
     const zones=['Europe/Moscow','Asia/Tokyo','America/New_York','Europe/London','Europe/Paris','Australia/Melbourne','Europe/Berlin','Asia/Shanghai'];
     const queued=zones.map(zone=>f.reader.fetch(new Request(url+'?contract=2&timeZone='+encodeURIComponent(zone))));
     expect(f.reader.waiters).toHaveLength(zones.length);
     // One remaining stream still owns the entire graph. Waiting requests hold
     // only their admission metadata and cannot initiate another profile load.
     await Promise.all(responses.slice(1).map(response=>response.body.cancel()));expect(f.reader.pending).toBe(1);
-    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(3);
+    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(4);
     await responses[0].body.cancel();
     for(let index=0;index<zones.length;index++){
       const next=await queued[index];expect(next.status).toBe(200);expect(f.reader.pending).toBe(1);
-      expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(3*(index+2));
+      expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(4*(index+2));
       expect((await next.json()).timeZone).toBe(zones[index]);
     }
     expect(f.reader.pending).toBe(0);expect(f.reader.waiters).toHaveLength(0);
@@ -230,7 +231,7 @@ describe('Public read-only news projection Durable Object boundary',()=>{
     expect(handler).toHaveBeenCalledTimes(1);expect(f.reader.pending).toBe(1);expect(f.env.NEWS_STATE.get).not.toHaveBeenCalled();
     open();const response=await first;expect(response.status).toBe(200);await response.json();
     for(const waiting of queued){const next=await waiting;expect(next.status).toBe(200);await next.body.cancel();}
-    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(3*(zones.length+1));expect(f.reader.pending).toBe(0);
+    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(4*(zones.length+1));expect(f.reader.pending).toBe(0);
   });
   it('gives waiting current readers priority over later archive arrivals and shares each contiguous cohort',async()=>{
     const f=fixture({now:()=>new Date('2026-09-30T12:00:00Z')}),current=url+'?contract=2',archive=current+'&view=archive';
@@ -238,17 +239,17 @@ describe('Public read-only news projection Durable Object boundary',()=>{
     const first=f.reader.fetch(new Request(current)),second=f.reader.fetch(new Request(current));
     let archiveAdmitted=false;
     const later=Array.from({length:4},()=>f.reader.fetch(new Request(archive)).then(response=>{archiveAdmitted=true;return response;}));
-    expect(f.reader.pending).toBe(1);expect(f.reader.waiters).toHaveLength(6);expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(3);
+    expect(f.reader.pending).toBe(1);expect(f.reader.waiters).toHaveLength(6);expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(4);
     await held.body.cancel();const currentResponses=await Promise.all([first,second]);
     expect(currentResponses.every(response=>response.status===200)).toBe(true);
-    expect(archiveAdmitted).toBe(false);expect(f.reader.pending).toBe(2);expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(6);
+    expect(archiveAdmitted).toBe(false);expect(f.reader.pending).toBe(2);expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(8);
     const feed=await currentResponses[0].json();await verifyPublishedNewsSnapshot(feed);
     expect(archiveAdmitted).toBe(false);await currentResponses[1].body.cancel();
     const archiveResponses=await Promise.all(later);expect(f.reader.pending).toBe(4);
     const feeds=await Promise.all(archiveResponses.map(response=>response.json()));
     for(const value of feeds)await verifyPublishedNewsSnapshot(value,{archive:true});
     expect(new Set(feeds.map(value=>value.snapshot.id)).size).toBe(1);
-    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(9);expect(f.reader.pending).toBe(0);expect(f.reader.waiters).toHaveLength(0);
+    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(12);expect(f.reader.pending).toBe(0);expect(f.reader.waiters).toHaveLength(0);
   });
   it('bounds waiting metadata at sixteen and cancels queued requests without retaining timers or listeners',async()=>{
     vi.useFakeTimers();
@@ -263,7 +264,7 @@ describe('Public read-only news projection Durable Object boundary',()=>{
       expect(overflow.headers.get('retry-after')).toBe('1');
       expect(overflow.headers.get('access-control-expose-headers')).toBe('X-Probpera-News-Release, Retry-After');
       expect(f.reader.waiters).toHaveLength(PUBLIC_NEWS_MAX_WAITERS);expect(f.reader.pending).toBe(1);
-      expect(vi.getTimerCount()).toBe(PUBLIC_NEWS_MAX_WAITERS+1);expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(3);
+      expect(vi.getTimerCount()).toBe(PUBLIC_NEWS_MAX_WAITERS+1);expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(4);
       for(const abort of aborts)abort.abort();
       for(const response of await Promise.all(queued))expect(response.headers.get('x-probpera-news-reader-status')).toBe('aborted');
       for(const remove of removes)expect(remove).toHaveBeenCalledExactlyOnceWith('abort',expect.any(Function));
@@ -280,7 +281,7 @@ describe('Public read-only news projection Durable Object boundary',()=>{
     expect(f.reader.waiters).toHaveLength(2);abort.abort();
     expect((await head).headers.get('x-probpera-news-reader-status')).toBe('aborted');
     const shared=await next;expect(shared.status).toBe(200);expect(f.reader.pending).toBe(2);
-    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(3);
+    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(4);
     await shared.body.cancel();await held.body.cancel();expect(f.reader.pending).toBe(0);
   });
   it('expires a queued reader at its admission deadline even while a slow shared load remains fenced',async()=>{
@@ -308,7 +309,7 @@ describe('Public read-only news projection Durable Object boundary',()=>{
     expect(response.headers.get('x-probpera-news-release')).toBe('b'.repeat(40));
     expect(feed.generatedAt).toBe(now.toISOString());expect(feed.snapshot.release).toBe('b'.repeat(40));
     await verifyPublishedNewsSnapshot(feed,{archive:true});expect(f.reader.cached.key).toContain(String(Math.floor(now.getTime()/30000)));
-    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(6);
+    expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(8);
   });
   it('does not reset the twenty-second arrival budget after queueing, loading or opening the body',async()=>{
     vi.useFakeTimers();vi.setSystemTime(new Date('2026-09-30T12:00:00Z'));
@@ -409,7 +410,7 @@ describe('Public read-only news projection Durable Object boundary',()=>{
       await verifyPublishedNewsSnapshot(await current.json());
       await expect(body.read()).rejects.toThrow();body.releaseLock();
       expect(f.reader.pending).toBe(0);expect(f.reader.waiters).toHaveLength(0);expect(vi.getTimerCount()).toBe(0);
-      expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(6);
+      expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(8);
     }finally{vi.useRealTimers();}
   });
   it.each([{jitter:25,status:200},{jitter:1100,status:503}])('leaves timer jitter headroom without reviving an expired waiter: $jitter ms',async({jitter,status})=>{
@@ -431,10 +432,10 @@ describe('Public read-only news projection Durable Object boundary',()=>{
         expect(lease.expiresAt).toBe(started+13+PUBLIC_NEWS_REQUEST_DEADLINE_MS);
         const feed=await response.json();await verifyPublishedNewsSnapshot(feed);
         expect(feed.generatedAt).toBe(new Date(started+PUBLIC_NEWS_STREAM_LEASE_MS+jitter).toISOString());
-        expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(6);
+        expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(8);
       }else{
         expect(response.headers.get('x-probpera-news-reader-status')).toBe('wait_expired');
-        expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(3);
+        expect(f.env.NEWS_STATE.get).toHaveBeenCalledTimes(4);
       }
       await expect(body.read()).rejects.toThrow();body.releaseLock();
       expect(f.reader.pending).toBe(0);expect(f.reader.waiters).toHaveLength(0);expect(vi.getTimerCount()).toBe(0);
@@ -540,7 +541,7 @@ describe('Public read-only news projection Durable Object boundary',()=>{
       const first=await call('/start');expect(first).toMatchObject({status:200,pending:1});expect(first.chunkBytes).toBeGreaterThan(0);
       expect(await call('/abort')).toEqual({rejected:true,pending:0,leases:0});
       expect(await call('/start')).toMatchObject({status:200,pending:1});
-      expect(await call('/expire')).toEqual({status:200,rejected:true,pending:0,leases:0,complete:true,timeZone:'Europe/Moscow',reads:6});
+      expect(await call('/expire')).toEqual({status:200,rejected:true,pending:0,leases:0,complete:true,timeZone:'Europe/Moscow',reads:8});
     }finally{await runtime.dispose();}
   },15000);
 });
