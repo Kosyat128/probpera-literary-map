@@ -21,8 +21,8 @@ function entry({id=canonicalUrl,href=id,title='Overshadowed',author='Sutton E. G
 }
 const good = {sourceId:'standard-ebooks',canonicalUrl,title:'Overshadowed',author:'Sutton E. Griggs',publishedAt};
 const reply = (body, options = {}) => {
-  const {url=STANDARD_EBOOKS_RELEASES_URL,type='application/atom+xml; charset=utf-8',status=200} = options;
-  const response = new Response(body,{status,headers:{'content-type':type}});
+  const {url=STANDARD_EBOOKS_RELEASES_URL,type='application/atom+xml; charset=utf-8',status=200,headers} = options;
+  const response = new Response(body,{status,headers:{'content-type':type,...headers}});
   Object.defineProperty(response,'url',{value:url});
   return response;
 };
@@ -61,10 +61,10 @@ describe('Standard Ebooks official release profile',()=>{
       records:[good],sourceSha256:createHash('sha256').update(raw).digest('hex'),
     });
     expect(fetchImpl).toHaveBeenCalledOnce();
-    expect(fetchImpl).toHaveBeenCalledWith(STANDARD_EBOOKS_RELEASES_URL,expect.objectContaining({redirect:'error'}));
+    expect(fetchImpl).toHaveBeenCalledWith(STANDARD_EBOOKS_RELEASES_URL,expect.objectContaining({redirect:'manual'}));
   });
   it('rejects a redirected, non-XML or oversized response',async()=>{
-    for (const options of [{url:'https://example.net/'},{type:'text/html'},{status:503}]) {
+    for (const options of [{url:'https://example.net/'},{status:302,headers:{location:'https://example.net/'}},{type:'text/html'},{status:503}]) {
       await expect(collectStandardEbooksReserve({current,fetchImpl:async()=>reply(feed(entry()),options)}))
         .rejects.toThrow('standard_ebooks_source_unavailable');
     }

@@ -72,7 +72,16 @@ describe('Project Gutenberg reserve',()=>{
     expect(result.records).toHaveLength(1);
     expect(result.sourceSha256).toMatch(/^[a-f0-9]{64}$/u);
     expect(fetchImpl.mock.calls.map(([url])=>url)).toEqual([GUTENBERG_LATEST_RSS_URL,GUTENBERG_LATEST_OPDS_URL,rdf]);
-    expect(fetchImpl.mock.calls.every(([,options])=>options.redirect==='error')).toBe(true);
+    expect(fetchImpl.mock.calls.every(([,options])=>options.redirect==='manual')).toBe(true);
+  });
+  it('rejects a redirect without requesting its location',async()=>{
+    const fetchImpl = vi.fn(async url=>{
+      const result = new Response(null,{status:302,headers:{location:'https://elsewhere.example/'}});
+      Object.defineProperty(result,'url',{value:url});
+      return result;
+    });
+    await expect(collectGutenbergReserve({current:now,fetchImpl})).rejects.toThrow('gutenberg_discovery_unavailable');
+    expect(fetchImpl.mock.calls.map(([url])=>url)).toEqual([GUTENBERG_LATEST_RSS_URL,GUTENBERG_LATEST_OPDS_URL]);
   });
   it('fails safely on complete source failure and accepts an empty official listing',async()=>{
     const fetchImpl = vi.fn(async url=>response('https://elsewhere.example/',rss(),'application/rss+xml'));
