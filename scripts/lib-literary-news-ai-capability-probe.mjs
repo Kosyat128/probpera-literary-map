@@ -26,8 +26,9 @@ export function validateAiCapabilityReport(report) {
 
 export async function buildAiCapabilityProbeWorker() {
   const { build } = await import('esbuild');
-  const worker = new URL('./workers/literary-news-ai-capability-probe-worker.mjs', import.meta.url);
-  const bundle = await build({ entryPoints: [fileURLToPath(worker)], bundle: true, write: false, format: 'esm',
+  const bundle = await build({ stdin: { contents: "export { default } from './workers/literary-news-ai-capability-probe-worker.mjs';",
+    resolveDir: fileURLToPath(new URL('.', import.meta.url)), sourcefile: 'ai-capability-probe-entry.mjs' },
+    bundle: true, write: false, format: 'esm',
     platform: 'browser', target: 'es2022', external: ['node:*'], logLevel: 'silent' });
   if (bundle.outputFiles.length !== 1) fail('bundle_unconfirmed');
   return bundle.outputFiles[0].text;

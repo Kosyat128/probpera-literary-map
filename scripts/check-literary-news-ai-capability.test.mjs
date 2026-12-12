@@ -77,3 +77,16 @@ test('bundles a private, fixed-fixture worker with no cron or publication bindin
   assert.match(code, /@cf\/qwen\/qwen3\.8-27b/);
   assert.doesNotMatch(code, /env\.(?:NEWS_STATE|TELEGRAM|SUPABASE)|onScheduled/);
 });
+
+test('real workerd starts the bundle and handles a local request without any provider binding', async () => {
+  const { Miniflare, convertV4MiniflareOptions, Log, LogLevel } = await import('miniflare');
+  const runtime = new Miniflare(convertV4MiniflareOptions({ name: 'isolated-ai-capability-probe-test',
+    modules: true, script: await buildAiCapabilityProbeWorker(), compatibilityDate: '2025-04-28',
+    compatibilityFlags: ['nodejs_compat'], cf: false, log: new Log(LogLevel.NONE), logRequests: false }));
+  try {
+    const invalidRequest = await runtime.dispatchFetch(`${AI_CAPABILITY_PROBE_URL}?model=caller`, { method: 'POST' });
+    assert.equal(invalidRequest.status, 404);
+    const allowedRequest = await runtime.dispatchFetch(AI_CAPABILITY_PROBE_URL, { method: 'POST' });
+    assert.equal(allowedRequest.status, 503);
+  } finally { await runtime.dispose(); }
+});
