@@ -4,8 +4,8 @@ import {LITERARY_NEWS_SOURCES} from '../lib/literary-news-sources.mjs';
 import {canonicalUrl,validTimestamp} from '../lib/literary-news-reviewed.mjs';
 import {newsJsonStream} from '../lib/literary-news-json.mjs';
 import {readNewsJsonArray} from '../lib/literary-news-json-reader.mjs';
-import {runDailyNewsAutomation,mergeDailyLedgers,validateDailyLedger,checkedDailyCandidate,
-  nextDailyNewsAiQuotaReset} from '../lib/literary-news-daily-automation.mjs';
+import {runDailyNewsAutomation,mergeDailyLedgers,validateDailyLedger,checkedDailyCandidate,dailyNewsDraftFormat,
+  DAILY_NEWS_DRAFT_FORMATS,nextDailyNewsAiQuotaReset} from '../lib/literary-news-daily-automation.mjs';
 import {createPreparationBindingAi} from '../lib/literary-news-preparation-binding-ai.mjs';
 export {createPreparationBindingAi} from '../lib/literary-news-preparation-binding-ai.mjs';
 import {DAILY_NEWS_PROFILE_KEY,DAILY_NEWS_LEDGER_KEY,DAILY_NEWS_OWNER_KEY,DAILY_NEWS_WINDOW,DAILY_NEWS_LIMITS,
@@ -157,6 +157,7 @@ async function prepareNativeNews(env,storage,{now=()=>new Date(),collect=collect
   if(env.NEWS_AUTOMATION_ENABLED!=='true')return{status:'disabled',publicationConfirmed:false,deliveryConfirmed:false};
   if(day<DAILY_NEWS_WINDOW.start||day>=DAILY_NEWS_WINDOW.endExclusive)return{status:'outside_admission_window',window:DAILY_NEWS_WINDOW};
   if(env.NEWS_AUTOMATION_WRITER!=='native'||!env.NEWS_STATE||typeof env.AI?.run!=='function')fail('daily_native_bindings_missing');
+  const draftFormat=dailyNewsDraftFormat(env.NEWS_AUTOMATION_DRAFT_FORMAT ?? DAILY_NEWS_DRAFT_FORMATS.jsonObject);
   const bootstrap=env.NEWS_AUTOMATION_BOOTSTRAP==='true',deadline=started.getTime()+6*60000;
   const owner=await readJsonBinding(env.NEWS_STATE,DAILY_NEWS_OWNER_KEY,4096);
   if(owner!==null&&!(owner.schemaVersion===1&&owner.owner==='native'&&owner.nativeEnabled===true&&owner.drained===false))fail('daily_native_owner_not_authorized');
@@ -243,7 +244,7 @@ async function prepareNativeNews(env,storage,{now=()=>new Date(),collect=collect
       fetchImpl:createPreparationSourceFetch({fetchImpl,current:now,deadline})});
     const current=now(),bounded=await boundedNativeNewsCandidates(intake,state,current);
     const result=await execute({intake:bounded.intake,previous:state,reviewed,withdrawals,current,maxAiCalls:bounded.maximum*2,
-      now,ai:createPreparationBindingAi(env.AI,{deadline,now:()=>now().getTime()}),saveCheckpoint:checkpoint});
+      now,draftFormat,ai:createPreparationBindingAi(env.AI,{deadline,now:()=>now().getTime(),draftFormat}),saveCheckpoint:checkpoint});
     await checkpoint(result.state);await validateDailyApprovedPayload(result.profile,now());
     const profileSha=await dailyNewsDigest(result.profile);
     await stageNewsPreparationPublication(storage,{leaseId:lease.leaseId,ledgerSha:lastLedgerSha,profileSha,payload:result.profile,current:now().getTime(),now:()=>now().getTime()});

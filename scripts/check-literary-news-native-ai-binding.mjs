@@ -3,9 +3,13 @@ import { NATIVE_AI_PROBE_URL, nativeAiProbeReport,
   matchesNativeAiProbeFixture } from './lib/literary-news-native-ai-probe-fixture.mjs';
 
 const fail = code => { throw Error(code); };
-export async function buildNativeAiProbeWorker() {
+export async function buildNativeAiProbeWorker({ positive = false } = {}) {
   const { build } = await import('esbuild');
-  const bundled = await build({ entryPoints: [fileURLToPath(new URL('./workers/literary-news-native-ai-probe-worker.mjs', import.meta.url))],
+  const contents = positive
+    ? "export { default } from './workers/literary-news-native-ai-positive-probe-worker.mjs';"
+    : "export { default } from './workers/literary-news-native-ai-probe-worker.mjs';";
+  const bundled = await build({ stdin: { contents, resolveDir: fileURLToPath(new URL('.', import.meta.url)),
+    sourcefile: 'native-ai-probe-entry.mjs' },
     bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2022', external: ['node:*'], logLevel: 'silent' });
   if (bundled.outputFiles.length !== 1) fail('native_ai_probe_bundle_invalid');
   return bundled.outputFiles[0].text;
@@ -64,14 +68,14 @@ export function nativeAiProbeRuntimeOptions(remoteProxyConnectionString, script 
     ai: { binding: 'AI', remoteProxyConnectionString } };
 }
 
-async function defaultRuntime(connection) {
+async function defaultRuntime(connection, { positive = false } = {}) {
   const { Miniflare, convertV4MiniflareOptions, Log, LogLevel } = await import('miniflare');
-  const script = await buildNativeAiProbeWorker();
+  const script = await buildNativeAiProbeWorker({ positive });
   return new Miniflare(convertV4MiniflareOptions({ ...nativeAiProbeRuntimeOptions(connection, script),
     log: new Log(LogLevel.NONE), logRequests: false }));
 }
 
-async function readProbeReport(response) {
+async function readProbeReport(response, positive) {
   if (!response.body || typeof response.body.getReader !== 'function') fail('native_ai_probe_report_unconfirmed');
   const reader = response.body.getReader(), decoder = new TextDecoder();
   let bytes = 0, text = '';
@@ -98,13 +102,15 @@ async function readProbeReport(response) {
     }
     fail('native_ai_probe_report_unconfirmed');
   }
-  if (!matchesNativeAiProbeFixture(value, nativeAiProbeReport())) fail('native_ai_probe_report_unconfirmed');
+  const expected = nativeAiProbeReport();
+  if (positive) expected.acceptedSynthetic = true;
+  if (!matchesNativeAiProbeFixture(value, expected)) fail('native_ai_probe_report_unconfirmed');
   return value;
 }
 
 /** Exactly two genuine, unpublished protocol calls; dependency injection is for offline tests. */
 export async function checkNativeNewsAiBinding({ accountId, apiToken,
-  startSession = startNativeAiProbeSession, createRuntime = defaultRuntime } = {}) {
+  startSession = startNativeAiProbeSession, createRuntime = defaultRuntime, positive = false } = {}) {
   if (typeof accountId !== 'string' || !/^[a-f0-9]{32}$/i.test(accountId)
     || typeof apiToken !== 'string' || !apiToken || apiToken.trim() !== apiToken || /[\r\n]/.test(apiToken)) {
     fail('native_ai_probe_intended_credentials_missing');
@@ -114,11 +120,12 @@ export async function checkNativeNewsAiBinding({ accountId, apiToken,
     session = await startSession({ accountId, apiToken });
     await session.ready;
     stage = 'runtime_init';
-    runtime = await createRuntime(session.remoteProxyConnectionString);
+    runtime = positive ? await createRuntime(session.remoteProxyConnectionString, { positive })
+      : await createRuntime(session.remoteProxyConnectionString);
     stage = 'protocols';
     let timer;
     try {
-      report = await Promise.race([runtime.dispatchFetch(NATIVE_AI_PROBE_URL, { method: 'POST' }).then(readProbeReport),
+      report = await Promise.race([runtime.dispatchFetch(NATIVE_AI_PROBE_URL, { method: 'POST' }).then(response => readProbeReport(response, positive)),
         new Promise((_, reject) => { timer = setTimeout(() => reject(Error('native_ai_probe_execution_timeout')), 110000); })]);
     } finally { clearTimeout(timer); }
   } catch (error) {
@@ -148,7 +155,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (process.env.GITHUB_ACTIONS !== 'true') fail('native_ai_probe_github_actions_required');
     process.env.WRANGLER_LOG = 'none';
     const report = await checkNativeNewsAiBinding({ accountId: process.env.CLOUDFLARE_ACCOUNT_ID,
-      apiToken: process.env.CLOUDFLARE_API_TOKEN });
+      apiToken: process.env.CLOUDFLARE_API_TOKEN, positive: true });
     console.log(JSON.stringify(report));
   } catch (error) {
     console.error(JSON.stringify({code: error.message, stage: error.stage || 'configuration',

@@ -1,5 +1,5 @@
-import {DAILY_NEWS_AI_CAPACITY_CODE,dailyNewsModelRequest,normalizeDailyNewsAiProviderCode,
-  parseDailyNewsModelResult} from './literary-news-daily-automation.mjs';
+import {DAILY_NEWS_AI_CAPACITY_CODE,DAILY_NEWS_DRAFT_FORMATS,dailyNewsDraftFormat,dailyNewsModelRequest,normalizeDailyNewsAiProviderCode,
+  parseDailyNewsJsonObjectDraftResult,parseDailyNewsModelResult} from './literary-news-daily-automation.mjs';
 import {observeDailyNewsAiUsage} from './literary-news-utc-inference-budget.mjs';
 import {NEWS_AI_PROVIDER_HTTP_STATUS,sanitizeProviderDiagnosticCode,sanitizeProviderErrorClass}
   from './literary-news-ai-provider-diagnostics.mjs';
@@ -20,12 +20,13 @@ const messageProviderCode=message=>{
 };
 
 // Shared production adapter; keep native cancellation and both model protocols intact.
-export function createPreparationBindingAi(binding,{deadline=Infinity,now=()=>Date.now(),timeoutMs=45000}={}){
+export function createPreparationBindingAi(binding,{deadline=Infinity,now=()=>Date.now(),timeoutMs=45000,draftFormat}={}){
   if(typeof binding?.run!=='function')fail('daily_ai_binding_missing');let stopped=null;
+  const format=dailyNewsDraftFormat(draftFormat);
   return{async request(args){
     if(stopped)throw stopped;
     if(deadline-now()<timeoutMs+15000)fail('ai_execution_deadline');
-    const{model,input}=dailyNewsModelRequest(args),signal=AbortSignal.timeout(timeoutMs);let timer;
+    const{model,input}=dailyNewsModelRequest({...args,draftFormat:format}),signal=AbortSignal.timeout(timeoutMs);let timer;
     try{const result=await Promise.race([binding.run(model,input,{signal}),new Promise((_,reject)=>{
       timer=setTimeout(()=>reject(Error('ai_request_timeout')),timeoutMs);})]);
       observeDailyNewsAiUsage(result,args.observeUsage);
@@ -42,7 +43,8 @@ export function createPreparationBindingAi(binding,{deadline=Infinity,now=()=>Da
       if(status>=400||diagnosticCode!==undefined)
         throw Object.assign(Error('daily_preparation_unavailable'),{httpStatus:status,
           ...(diagnosticCode===undefined?{}:{code:diagnosticCode})});
-      return parseDailyNewsModelResult(result);
+      return args.phase==='draft'&&format===DAILY_NEWS_DRAFT_FORMATS.jsonObject
+        ?parseDailyNewsJsonObjectDraftResult(result):parseDailyNewsModelResult(result);
     }catch(error){
       const code=normalizeDailyNewsAiProviderCode(error?.code)??normalizeDailyNewsAiProviderCode(error?.cause?.code)
         ??messageProviderCode(error?.message);

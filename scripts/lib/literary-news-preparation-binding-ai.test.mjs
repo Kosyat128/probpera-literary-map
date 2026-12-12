@@ -3,6 +3,19 @@ import {createPreparationBindingAi} from './literary-news-preparation-binding-ai
 import {dailyNewsModelRequest} from './literary-news-daily-automation.mjs';
 
 const request={phase:'draft',messages:[]};
+describe('JSON object transport rejects non-final chat content', () => {
+  const draftRequest = { phase: 'draft', messages: [{ role: 'system', content: 'Return JSON.' }] };
+  it.each([
+    { choices: [{ finish_reason: 'length', message: { role: 'assistant', content: '{"fixture":true}' } }] },
+    { choices: [{ finish_reason: 'stop', message: { role: 'assistant', reasoning_content: '{"fixture":true}' } }] },
+    { response: '{"fixture":true}', tool_calls: [{}] },
+    { output_text: '{"fixture":true}' },
+  ])('does not accept an unrelated completion wrapper %#', async response => {
+    const binding = { run: vi.fn().mockResolvedValue(response) };
+    await expect(createPreparationBindingAi(binding, { draftFormat: 'json-object' }).request(draftRequest))
+      .rejects.toThrow('ai_response_incomplete');
+  });
+});
 describe('Optional provider usage observation without changing model results',()=>{
   it.each([
     ['draft',{status:'completed',output_text:'{"fixture":true}',usage:{input_tokens:100,output_tokens:20,total_tokens:120}}],
