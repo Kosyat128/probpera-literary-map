@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { NATIVE_AI_PROBE_DRAFT, NATIVE_AI_PROBE_REVIEW } from './lib/literary-news-native-ai-probe-fixture.mjs';
+import { NATIVE_AI_PROBE_DRAFT } from './lib/literary-news-native-ai-probe-fixture.mjs';
 import { buildAiCapabilityProbeWorker, checkAiCapability, validateAiCapabilityReport } from './lib-literary-news-ai-capability-probe.mjs';
 import { AI_CAPABILITY_PROBE_MODELS, AI_CAPABILITY_PROBE_URL, createAiCapabilityProbeWorker }
   from './workers/literary-news-ai-capability-probe-worker.mjs';
@@ -8,7 +8,7 @@ import { AI_CAPABILITY_PROBE_MODELS, AI_CAPABILITY_PROBE_URL, createAiCapability
 const internalAuth = { accountId: '0123456789abcdef0123456789abcdef', apiToken: 'offline-fake-token' };
 const request = (path = AI_CAPABILITY_PROBE_URL, options = { method: 'POST' }) => new Request(path, options);
 
-test('a provider 500 on the reviewer does not suppress the alternate draft call', async () => {
+test('a provider 500 on the first draft model does not suppress the second draft call', async () => {
   const calls = [];
   const worker = createAiCapabilityProbeWorker();
   const response = await worker.fetch(request(), { AI: { async run(model, payload, options) {
@@ -22,11 +22,13 @@ test('a provider 500 on the reviewer does not suppress the alternate draft call'
     [['upstream_rejected', 500, 8005], ['confirmed', 200, undefined]]);
   assert.deepEqual(calls.map(call => call.model), AI_CAPABILITY_PROBE_MODELS.map(row => row.model));
   assert.ok(calls.every(call => call.options.returnRawResponse && call.options.signal instanceof AbortSignal));
-  assert.equal(calls[0].payload.response_format.json_schema.type, 'object');
-  assert.equal(calls[1].payload.response_format.json_schema.name, 'literary_news_draft');
-  assert.equal(calls[1].payload.response_format.json_schema.strict, true);
-  assert.equal(calls[1].payload.max_completion_tokens, 640);
-  assert.equal(calls[1].payload.reasoning_effort, 'medium');
+  for (const { payload } of calls) {
+    assert.equal(payload.response_format.json_schema.name, 'literary_news_draft');
+    assert.equal(payload.response_format.json_schema.schema.type, 'object');
+    assert.equal(payload.response_format.json_schema.strict, true);
+    assert.equal(payload.max_completion_tokens, 320);
+    assert.equal(payload.chat_template_kwargs.enable_thinking, false);
+  }
   assert.doesNotMatch(JSON.stringify(report), /privateProviderData|must not log/);
   assert.equal((await worker.fetch(request(), { AI: { run() { throw Error('repeated call'); } } })).status, 409);
 });
@@ -36,7 +38,7 @@ test('rejects request-defined model and data and redacts malformed upstream outp
   let calls = 0;
   const env = { AI: { async run() {
     calls++;
-    return calls === 1 ? { response: NATIVE_AI_PROBE_REVIEW } : { choices: [{ message: { content: 'unsafe output' } }] };
+    return calls === 1 ? { response: NATIVE_AI_PROBE_DRAFT } : { choices: [{ message: { content: 'unsafe output' } }] };
   } } };
   assert.equal((await worker.fetch(request(`${AI_CAPABILITY_PROBE_URL}?model=caller`), env)).status, 404);
   assert.equal((await worker.fetch(request(AI_CAPABILITY_PROBE_URL, { method: 'POST', body: 'caller input' }), env)).status, 404);
@@ -74,7 +76,8 @@ test('diagnostic wrapper verifies and disposes both isolated resources', async (
 test('bundles a private, fixed-fixture worker with no cron or publication binding', async () => {
   const code = await buildAiCapabilityProbeWorker();
   assert.match(code, /native-ai-probe\.invalid\/capability/);
-  assert.match(code, /@cf\/qwen\/qwen3\.8-27b/);
+  assert.match(code, /@cf\/google\/gemma-4-26b-a4b-it/);
+  assert.match(code, /@cf\/zai-org\/glm-4\.7-flash/);
   assert.doesNotMatch(code, /env\.(?:NEWS_STATE|TELEGRAM|SUPABASE)|onScheduled/);
 });
 

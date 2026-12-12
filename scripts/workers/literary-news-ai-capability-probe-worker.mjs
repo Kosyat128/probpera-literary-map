@@ -1,9 +1,9 @@
 import { dailyNewsModelRequest, parseDailyNewsModelResult } from '../lib/literary-news-daily-automation.mjs';
-import { NATIVE_AI_PROBE_DRAFT, NATIVE_AI_PROBE_MESSAGES, NATIVE_AI_PROBE_REVIEW,
+import { NATIVE_AI_PROBE_DRAFT, NATIVE_AI_PROBE_MESSAGES,
   matchesNativeAiProbeFixture } from '../lib/literary-news-native-ai-probe-fixture.mjs';
 
 export const AI_CAPABILITY_PROBE_URL = 'https://native-ai-probe.invalid/capability';
-export const AI_CAPABILITY_QWEN_MODEL = '@cf/qwen/qwen3.8-27b';
+const DRAFT_MODELS = ['@cf/google/gemma-4-26b-a4b-it', '@cf/zai-org/glm-4.7-flash'];
 const TIMEOUT_MS = 40_000;
 const MAX_RESPONSE_BYTES = 64 * 1024;
 const diagnosticCode = value => {
@@ -12,13 +12,14 @@ const diagnosticCode = value => {
 };
 
 function makeProbes() {
-  const review = dailyNewsModelRequest({ phase: 'review', messages: structuredClone(NATIVE_AI_PROBE_MESSAGES) });
-  const { input: draft } = dailyNewsModelRequest({ phase: 'draft', messages: structuredClone(NATIVE_AI_PROBE_MESSAGES) });
-  return [{ phase: 'review', model: review.model, input: { ...review.input, max_tokens: 256 }, expected: NATIVE_AI_PROBE_REVIEW },
-    { phase: 'draft', model: AI_CAPABILITY_QWEN_MODEL, expected: NATIVE_AI_PROBE_DRAFT,
-      input: { messages: draft.input, max_completion_tokens: 640, stream: false, temperature: 0,
-        reasoning_effort: 'medium', response_format: { type: 'json_schema', json_schema: {
-          name: draft.text.format.name, strict: true, schema: draft.text.format.schema } } } }];
+  return DRAFT_MODELS.map(model => {
+    const { input: draft } = dailyNewsModelRequest({ phase: 'draft', messages: structuredClone(NATIVE_AI_PROBE_MESSAGES) });
+    const { name, schema, strict } = draft.text.format;
+    return { phase: 'draft', model, expected: NATIVE_AI_PROBE_DRAFT,
+      input: { messages: draft.input, max_completion_tokens: 320, stream: false, temperature: 0,
+        chat_template_kwargs: { enable_thinking: false }, response_format: { type: 'json_schema',
+          json_schema: { name, schema, strict } } } };
+  });
 }
 
 export const AI_CAPABILITY_PROBE_MODELS = Object.freeze(makeProbes().map(({ phase, model }) => Object.freeze({ phase, model })));
