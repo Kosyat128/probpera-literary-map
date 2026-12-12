@@ -1,32 +1,25 @@
 import { fileURLToPath } from 'node:url';
 import { nativeAiProbeRuntimeOptions, startNativeAiProbeSession } from './check-literary-news-native-ai-binding.mjs';
-import { AI_CAPABILITY_MISMATCHES, AI_CAPABILITY_PROBE_MODELS, AI_CAPABILITY_PROBE_URL }
+import { AI_CANARY_DETAILS, AI_CANARY_STATUSES, AI_CAPABILITY_PROBE_MODELS, AI_CAPABILITY_PROBE_URL }
   from './workers/literary-news-ai-capability-probe-worker.mjs';
 
 const fail = code => { throw Error(code); };
-const outcomeStatuses = new Set(['confirmed', 'upstream_rejected', 'binding_rejected', 'response_invalid',
-  'fixture_unconfirmed', 'request_timeout']);
-const expectedReport = { transport: 'native-ai-remote-binding', calls: AI_CAPABILITY_PROBE_MODELS.length,
+const expectedReport = { transport: 'native-ai-remote-binding', mode: 'production-path-positive-canary', fixture: 'synthetic',
   published: false, publicationBindings: 0, oauthFallback: false };
 
 export function validateAiCapabilityReport(report) {
-  if (!report || Object.keys(report).length !== Object.keys(expectedReport).length + 1
-    || !Object.hasOwn(report, 'outcomes') || !Object.entries(expectedReport).every(([key, value]) => report[key] === value)
-    || !Array.isArray(report.outcomes) || report.outcomes.length !== expectedReport.calls) fail('report_unconfirmed');
-  const outcomes = report.outcomes.map((row, index) => {
-    const { phase, model } = AI_CAPABILITY_PROBE_MODELS[index];
-    if (!row || row.phase !== phase || row.model !== model || row.published !== false || !outcomeStatuses.has(row.status)
-      || !Object.keys(row).every(key => ['phase', 'model', 'status', 'published', 'upstreamStatus', 'upstreamCode', 'mismatches'].includes(key))
-      || (Object.hasOwn(row, 'mismatches') && (!Array.isArray(row.mismatches) || row.mismatches.length === 0
-        || row.mismatches.length > AI_CAPABILITY_MISMATCHES.length || new Set(row.mismatches).size !== row.mismatches.length
-        || !row.mismatches.every(code => AI_CAPABILITY_MISMATCHES.includes(code))))
-      || (Object.hasOwn(row, 'mismatches') !== (row.status === 'fixture_unconfirmed'))
-      || (Object.hasOwn(row, 'upstreamStatus') && (!Number.isInteger(row.upstreamStatus) || row.upstreamStatus < 100 || row.upstreamStatus > 599))
-      || (Object.hasOwn(row, 'upstreamCode') && (!Number.isInteger(row.upstreamCode) || row.upstreamCode < 1 || row.upstreamCode > 10_000_000)))
-      fail('report_unconfirmed');
-    return row;
-  });
-  return { ...expectedReport, outcomes };
+  const keys = [...Object.keys(expectedReport), 'calls', 'models', 'status', 'detail', 'accepted', 'evidenceConfirmed', 'providerStatus', 'providerCode'];
+  if (!report || !Object.keys(report).every(key => keys.includes(key))
+    || !Object.entries(expectedReport).every(([key, value]) => report[key] === value)
+    || !Number.isInteger(report.calls) || report.calls < 0 || report.calls > 2 || !Array.isArray(report.models)
+    || report.models.length !== report.calls || !report.models.every((model, index) => model === AI_CAPABILITY_PROBE_MODELS[index].model)
+    || !AI_CANARY_STATUSES.includes(report.status) || (report.detail !== null && !AI_CANARY_DETAILS.includes(report.detail))
+    || report.accepted !== (report.status === 'accepted' ? 1 : 0) || report.evidenceConfirmed !== (report.accepted === 1)
+    || (report.status === 'accepted' && (report.calls !== 2 || report.detail !== null))
+    || (Object.hasOwn(report, 'providerStatus') && (!Number.isInteger(report.providerStatus) || report.providerStatus < 100 || report.providerStatus > 599))
+    || (Object.hasOwn(report, 'providerCode') && (!Number.isInteger(report.providerCode) || report.providerCode < 1 || report.providerCode > 10_000_000)))
+    fail('report_unconfirmed');
+  return report;
 }
 
 export async function buildAiCapabilityProbeWorker() {

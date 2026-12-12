@@ -1,143 +1,67 @@
-import { parseDailyNewsModelResult } from '../lib/literary-news-daily-automation.mjs';
-import { createLiteralEvidenceCatalog, decodeLiteralEvidenceDraft } from '../lib/literary-news-literal-evidence.mjs';
-import { NATIVE_AI_PROBE_DRAFT,
-  matchesNativeAiProbeFixture } from '../lib/literary-news-native-ai-probe-fixture.mjs';
+import { DAILY_NEWS_DRAFT_FORMATS, runDailyNewsAutomation } from '../lib/literary-news-daily-automation.mjs';
+import { DAILY_NEWS_MODELS, dailyNewsDigest, validateDailyApprovedPayload, validateDailyNewsRecord } from '../lib/literary-news-daily-profile.mjs';
+import { createPreparationBindingAi } from '../lib/literary-news-preparation-binding-ai.mjs';
+import { validateDailyDraftEvidenceProof } from '../lib/literary-news-draft-proof.mjs';
+import { DAILY_NEWS_DRAFT_DETAIL_REASONS } from '../lib/literary-news-draft-diagnostics.mjs';
 
 export const AI_CAPABILITY_PROBE_URL = 'https://native-ai-probe.invalid/capability';
-const DRAFT_MODELS = ['@cf/openai/gpt-oss-120b', '@cf/google/gemma-4-26b-a4b-it'];
-export const AI_CAPABILITY_MISMATCHES = Object.freeze(['wrong_keys', 'wrong_status', 'wrong_catalog', 'wrong_protocol',
-  'wrong_reason', 'wrong_category', 'wrong_event', 'wrong_title', 'wrong_summary', 'wrong_evidence', 'invalid_proof']);
-const TIMEOUT_MS = 40_000;
-const MAX_RESPONSE_BYTES = 64 * 1024;
-const diagnosticCode = value => {
-  const parsed = typeof value === 'string' && /^[1-9]\d{0,7}$/u.test(value) ? Number(value) : value;
-  return Number.isInteger(parsed) && parsed > 0 && parsed <= 10_000_000 ? parsed : undefined;
-};
+export const AI_CAPABILITY_PROBE_MODELS = Object.freeze(['draft', 'review'].map(phase => Object.freeze({ phase, model: DAILY_NEWS_MODELS[phase] })));
+export const AI_CANARY_STATUSES = Object.freeze(['accepted', 'held', 'provider_failed', 'proof_unconfirmed']);
+export const AI_CANARY_DETAILS = Object.freeze([...DAILY_NEWS_DRAFT_DETAIL_REASONS, 'ai_response_incomplete',
+  'ai_response_json_invalid', 'ai_request_timeout', 'ai_quota_exceeded', 'ai_http_400', 'ai_http_403',
+  'ai_http_429', 'ai_http_500', 'daily_model_held', 'daily_independent_review_rejected', 'daily_draft_ungrounded']);
+const current = new Date('2026-12-12T08:30:00Z');
+const publishedAt = '2026-12-12T08:00:00Z';
+const url = 'https://publisher.example/news/fictional-paper-moon-release';
+const headline = 'Ink Lantern Press released the novel Paper Moon by Elin Vale';
+const text = `${headline}. Paper Moon is a novel about an imaginary lighthouse. Ink Lantern Press says the novel was released on December 12, 2026.`;
+const source = { id: 'fictional-positive-canary', name: 'Fictional Ink Lantern Press', url: 'https://publisher.example/news/',
+  language: 'en', topics: ['releases'], linkPattern: /^\/news\/fictional-paper-moon-release$/u };
 
-export async function makeDraftFixtures() {
-  const heldMessages = [{ role: 'system', content: 'This is an isolated output-format test. The next message is the exact JSON '
-    + 'draft-transport object to return. Copy it verbatim as one JSON object. Include all ten keys and add no keys. '
-    + 'Empty strings and arrays are required as shown. Output only JSON, without Markdown, analysis, or enclosing objects.' },
-  { role: 'user', content: JSON.stringify(NATIVE_AI_PROBE_DRAFT) }];
-  const text = 'In this fictional test, Ink Lantern Press released the novel Paper Moon by Elin Vale. '
-    + 'Paper Moon is a literary novel about an imaginary lighthouse.';
-  const catalog = await createLiteralEvidenceCatalog(text);
-  const { id } = catalog.spans[0];
-  const accepted = { protocolVersion: catalog.protocolVersion, catalogSha256: catalog.catalogSha256,
-    status: 'draft', reason: '', title: { ru: 'Издательство Ink Lantern Press выпустило роман Paper Moon',
-      en: 'Ink Lantern Press released the novel Paper Moon' },
-    summary: { ru: 'Роман Paper Moon написала Элин Вейл.', en: 'Elin Vale wrote the novel Paper Moon.' },
-    category: 'releases', eventIdentity: 'ink lantern press paper moon release', literaryEvidenceId: id,
-    facts: [{ evidenceId: id }] };
-  const acceptedMessages = [{ role: 'system', content: 'This is a fictional literary draft-format test, with no permission '
-    + 'to publish. The next JSON has fictional source evidence and the expected draft object. Return one JSON object '
-    + 'matching expectedDraft. Preserve all ten keys, values, evidence IDs and catalog hash. Output JSON only without '
-    + 'the surrounding fixture, Markdown, or analysis. Draft in Russian and English exactly as shown.' },
-  { role: 'user', content: JSON.stringify({ fixture: 'fictional_unpublished', sourceDate: new Date(Date.now() - 3_600_000).toISOString(),
-    evidence: catalog.spans.map(({ id: spanId, text: spanText }) => ({ id: spanId, text: spanText })), expectedDraft: accepted }) }];
-  return { heldMessages, acceptedMessages, held: NATIVE_AI_PROBE_DRAFT, accepted, catalog, text };
+export async function makePositiveFixture() {
+  return { current, sources: [source], intake: { details: [{ sourceId: source.id, source: { url }, evidence: {
+    url, canonical: url, headline, text, accessedAt: current.toISOString(), httpStatus: 200,
+    responseSha256: await dailyNewsDigest(text), publishedDates: [{ value: publishedAt, method: 'jsonld.datePublished' }],
+  } }] } };
 }
 
-async function makeProbes() {
-  const [gpt, gemma] = DRAFT_MODELS;
-  const fixtures = await makeDraftFixtures();
-  const commonInput = messages => ({ messages, stream: false, temperature: 0,
-    response_format: { type: 'json_object' } });
-  return [{ phase: 'draft', model: gpt, expected: fixtures.held,
-    input: { ...commonInput(fixtures.heldMessages), max_tokens: 640 } },
-  { phase: 'draft', model: gemma, expected: fixtures.accepted, catalog: fixtures.catalog, text: fixtures.text,
-    input: { ...commonInput(fixtures.acceptedMessages), max_completion_tokens: 384, chat_template_kwargs: { enable_thinking: false } } }];
-}
-
-export const AI_CAPABILITY_PROBE_MODELS = Object.freeze(DRAFT_MODELS.map(model => Object.freeze({ phase: 'draft', model })));
-
-async function draftMismatch(output, { expected, catalog, text }) {
-  if (matchesNativeAiProbeFixture(output, expected) && !catalog) return [];
-  const different = key => !matchesNativeAiProbeFixture(output[key], expected[key]);
-  const mismatches = [];
-  if (Object.keys(output).length !== Object.keys(expected).length
-    || !Object.keys(expected).every(key => Object.hasOwn(output, key))) mismatches.push('wrong_keys');
-  if (different('status')) mismatches.push('wrong_status');
-  if (different('catalogSha256')) mismatches.push('wrong_catalog');
-  if (different('protocolVersion')) mismatches.push('wrong_protocol');
-  if (different('reason')) mismatches.push('wrong_reason');
-  if (different('category')) mismatches.push('wrong_category');
-  if (different('eventIdentity')) mismatches.push('wrong_event');
-  for (const [field, check, code] of [['title', 160, 'wrong_title'], ['summary', 440, 'wrong_summary']]) {
-    if (!different(field)) continue;
-    const row = output[field];
-    if (!catalog || !row || Object.keys(row).length !== 2 || typeof row.ru !== 'string' || typeof row.en !== 'string'
-      || row.ru !== row.ru.trim() || row.en !== row.en.trim() || row.ru.length > check || row.en.length > check
-      || !/\p{Script=Cyrillic}/u.test(row.ru) || !/\bPaper Moon\b/u.test(row.ru) || !/\bPaper Moon\b/u.test(row.en)) mismatches.push(code);
-  }
-  if (different('literaryEvidenceId') || different('facts')) mismatches.push('wrong_evidence');
-  if (catalog) {
-    try { await decodeLiteralEvidenceDraft(output, catalog, text); }
-    catch { mismatches.push('invalid_proof'); }
-  }
-  return mismatches;
-}
-
-async function boundedResponse(response, signal) {
-  const reader = response.body?.getReader();
-  if (!reader) throw Error('response_invalid');
-  const cancel = () => { void reader.cancel().catch(() => {}); };
-  signal.addEventListener('abort', cancel, { once: true });
-  const decoder = new TextDecoder();
-  let bytes = 0, text = '';
+/** Use the actual editorial and inference paths, with no store, no publication and only one synthetic candidate. */
+export async function runPositiveCanary(binding) {
+  const calls = [];
+  const base = { transport: 'native-ai-remote-binding', mode: 'production-path-positive-canary', fixture: 'synthetic',
+    published: false, publicationBindings: 0, oauthFallback: false };
+  const summarize = (status, detail = null, accepted = 0, providerStatus, providerCode) => ({ ...base,
+    calls: calls.length, models: calls, status, detail, accepted, evidenceConfirmed: accepted === 1,
+    ...(Number.isInteger(providerStatus) && providerStatus >= 100 && providerStatus <= 599 ? { providerStatus } : {}),
+    ...(Number.isInteger(providerCode) && providerCode >= 1 && providerCode <= 10_000_000 ? { providerCode } : {}),
+  });
   try {
-    while (true) {
-      signal.throwIfAborted();
-      const { value, done } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      if (bytes > MAX_RESPONSE_BYTES) throw Error('response_invalid');
-      text += decoder.decode(value, { stream: true });
-    }
-    return JSON.parse(text + decoder.decode());
-  } finally {
-    signal.removeEventListener('abort', cancel);
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
-}
-
-async function checkProbe(binding, probe) {
-  const { phase, model, input } = probe;
-  const checked = { phase, model, published: false };
-  const signal = AbortSignal.timeout(TIMEOUT_MS);
-  let timer;
-  try {
-    const raw = await Promise.race([(async () => {
-      const response = await binding.run(model, input, { signal, returnRawResponse: true });
-      if (!(response instanceof Response)) return { payload: response, status: null };
-      checked.upstreamStatus = response.status;
-      try { return { payload: await boundedResponse(response, signal), status: response.status }; }
-      catch (error) {
-        if (signal.aborted) throw error;
-        return { payload: null, status: response.status };
-      }
-    })(), new Promise((_, reject) => { timer = setTimeout(() => reject(Error('request_timeout')), TIMEOUT_MS); })]);
-    const { payload, status: upstreamStatus } = raw;
-    if (upstreamStatus >= 400 || payload?.success === false || payload?.error || payload?.errors?.length) {
-      const upstreamCode = diagnosticCode(payload?.internalCode ?? payload?.errors?.[0]?.code ?? payload?.error?.code);
-      return { ...checked, status: 'upstream_rejected', ...(upstreamCode === undefined ? {} : { upstreamCode }) };
-    }
-    const result = payload?.success === true ? payload.result : payload;
-    const choice = result?.choices?.[0];
-    let output;
-    try { output = parseDailyNewsModelResult(choice ? { response: choice.message?.content } : result); }
-    catch { return { ...checked, status: 'response_invalid' }; }
-    const mismatches = await draftMismatch(output, probe);
-    return mismatches.length ? { ...checked, status: 'fixture_unconfirmed', mismatches } : { ...checked, status: 'confirmed' };
-  } catch (error) {
-    const upstreamCode = diagnosticCode(error?.code ?? error?.cause?.code
-      ?? /^(\d{4}):(?:[ \t]|$)/u.exec(error?.message ?? '')?.[1]);
-    const upstreamStatus = error?.httpStatus ?? error?.status ?? error?.statusCode;
-    return { ...checked, status: signal.aborted || error?.message === 'request_timeout' ? 'request_timeout' : 'binding_rejected',
-      ...(Number.isInteger(upstreamStatus) && upstreamStatus >= 100 && upstreamStatus <= 599 ? { upstreamStatus } : {}),
-      ...(upstreamCode === undefined ? {} : { upstreamCode }) };
-  } finally { clearTimeout(timer); }
+    const draftFormat = DAILY_NEWS_DRAFT_FORMATS.jsonObject;
+    const tracked = { run(model, input, options) {
+      const expected = AI_CAPABILITY_PROBE_MODELS[calls.length];
+      if (!expected || expected.model !== model) throw Error('ai_canary_unexpected_model');
+      calls.push(model);
+      return binding.run(model, input, options);
+    } };
+    const fixture = await makePositiveFixture();
+    const result = await runDailyNewsAutomation({ ...fixture, maxAiCalls: 2, draftFormat,
+      ai: createPreparationBindingAi(tracked, { draftFormat, timeoutMs: 40_000 }) });
+    const { report, profile } = result;
+    const rawDetail = report.held[0]?.detailReason ?? report.held[0]?.reason ?? report.stoppedReason;
+    const detail = AI_CANARY_DETAILS.includes(rawDetail) ? rawDetail : null;
+    if (report.stoppedReason) return summarize('provider_failed', detail, 0, report.providerHttpStatus, report.providerDiagnosticCode);
+    if (report.newlyAccepted === 0 && profile.records.length === 0) return summarize('held', detail);
+    if (calls.length !== 2 || report.aiCalls !== 2 || report.newlyAccepted !== 1 || profile.records.length !== 1
+      || report.publicationConfirmed || report.deliveryConfirmed) return summarize('proof_unconfirmed');
+    await validateDailyApprovedPayload(profile, current, { sources: fixture.sources });
+    const record = profile.records[0];
+    await validateDailyNewsRecord(record, current, { sources: fixture.sources });
+    const proof = await validateDailyDraftEvidenceProof(record);
+    if (!proof || record.source.url !== url || record.publishedAt !== publishedAt || record.category !== 'releases'
+      || record.provenance.draftModel !== DAILY_NEWS_MODELS.draft || record.provenance.reviewModel !== DAILY_NEWS_MODELS.review
+      || !record.provenance.reviewPassed || !record.provenance.sourceEvidence.quotes.length) return summarize('proof_unconfirmed');
+    return summarize('accepted', null, 1);
+  } catch { return summarize('proof_unconfirmed'); }
 }
 
 export function createAiCapabilityProbeWorker() {
@@ -152,10 +76,7 @@ export function createAiCapabilityProbeWorker() {
     if (consumed) return new Response(null, { status: 409 });
     consumed = true;
     if (typeof env.AI?.run !== 'function') return new Response(null, { status: 503 });
-    const outcomes = [];
-    for (const probe of await makeProbes()) outcomes.push(await checkProbe(env.AI, probe));
-    return Response.json({ transport: 'native-ai-remote-binding', calls: outcomes.length, outcomes,
-      published: false, publicationBindings: 0, oauthFallback: false });
+    return Response.json(await runPositiveCanary(env.AI));
   } };
 }
 
